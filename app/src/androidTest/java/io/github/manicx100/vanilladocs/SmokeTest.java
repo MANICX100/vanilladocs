@@ -34,7 +34,9 @@ public final class SmokeTest extends Instrumentation {
             return Document.parse(new JSONObject("""
                 {"revisionId":"v2","documentId":"doc","tabs":[
                 {"tabId":"t.0","documentTab":{"body":{"content":[
-                {"paragraph":{"elements":[{"startIndex":1,"textRun":{"content":"First item\\n"}}]}}]}}}]}
+                {"paragraph":{"elements":[{"startIndex":1,"textRun":{"content":"First item\\n"}}]}}]}}},
+                {"tabId":"t.1","documentTab":{"body":{"content":[
+                {"paragraph":{"elements":[{"startIndex":1,"textRun":{"content":"Another ITEM!\\n"}}]}}]}}}]}
                 """),name);
         }
         @Override void save(Document d, String title) throws Exception {
@@ -91,6 +93,37 @@ public final class SmokeTest extends Instrumentation {
         throw new AssertionError("Button missing: "+label);
     }
 
+    private void control(String label) {
+        java.util.ArrayList<View> matches = new java.util.ArrayList<>();
+        activity.getWindow().getDecorView().findViewsWithText(matches,label,View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+        for (View v:matches) if (v.isShown() && v.performClick()) return;
+        throw new AssertionError("Control missing: "+label);
+    }
+
+    private void search(String term, String count) {
+        action(() -> ((EditText)activity.getCurrentFocus()).setText(term));
+        for (int i=0;i<100;i++) {
+            AtomicReference<Boolean> found = new AtomicReference<>(false);
+            runOnMainSync(() -> {
+                java.util.ArrayList<View> views = new java.util.ArrayList<>();
+                activity.getWindow().getDecorView().findViewsWithText(views,count,View.FIND_VIEWS_WITH_TEXT);
+                found.set(!views.isEmpty());
+            });
+            if (found.get()) return;
+            SystemClock.sleep(20);
+        }
+        throw new AssertionError("No search result: "+count);
+    }
+
+    private void checkHit(String expected, int start) {
+        Editor editor = (Editor)field("editor");
+        android.text.Editable text = editor.getText();
+        android.text.style.BackgroundColorSpan[] spans =
+            text.getSpans(0,text.length(),android.text.style.BackgroundColorSpan.class);
+        if (!expected.contentEquals(text) || spans.length!=1 || text.getSpanStart(spans[0])!=start)
+            throw new AssertionError("Unexpected section or highlight");
+    }
+
     private ListView library() {
         LinearLayout screen = (LinearLayout)field("screen");
         for (int i=0;i<screen.getChildCount();i++)
@@ -138,9 +171,37 @@ public final class SmokeTest extends Instrumentation {
                 editor.append("!");
                 editor.setSelection(0,5);
                 editor.toggle(0);
+                control("Find in document");
+            });
+            search("missing","No matches");
+            search("item!","1 / 2");
+            action(() -> {
+                checkHit("First item!",6);
+                control("Next match");
+            });
+            action(() -> {
+                checkHit("Another ITEM!",8);
+                control("Previous match");
+            });
+            action(() -> {
+                checkHit("First item!",6);
+                control("Close find");
+                Editor editor = (Editor)field("editor");
+                if (editor.getText().getSpans(0,11,android.text.style.BackgroundColorSpan.class).length!=0)
+                    throw new AssertionError("Highlight left after closing");
+                if (editor.getText().getSpans(0,5,android.text.style.StyleSpan.class).length!=1)
+                    throw new AssertionError("Search lost formatting");
                 tap("Save");
             });
             if (saves!=2) throw new AssertionError("Manual save");
+            action(() -> control("Find in document"));
+            search("ITEM!","1 / 2");
+            action(() -> {
+                control("Previous match");
+                checkHit("Another ITEM!",8);
+                control("Close find");
+                if ((boolean)field("dirty")) throw new AssertionError("Search changed saved content");
+            });
             action(() -> tap("Layout"));
             action(() -> ((Dialog)field("preview")).dismiss());
             action(() -> tap("Back"));

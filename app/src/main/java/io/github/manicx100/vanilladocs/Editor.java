@@ -33,10 +33,7 @@ final class Editor extends EditText {
 
     void show(Document.Part next) {
         if (next == part) return;
-        if (part != null) {
-
-            buffers.put(part, new SpannableString(getText()));
-        }
+        if (part != null) buffers.put(part, new SpannableString(getText()));
         part = null;
         SpannableString value = buffers.remove(next);
         if (value == null) {
@@ -46,6 +43,17 @@ final class Editor extends EditText {
         setText(value);
         setSelection(0);
         part = next;
+    }
+
+    // Only visited sections have live edit buffers. Include unsaved text in Find.
+    String[] snapshot(Document doc) {
+        String[] values = new String[doc.parts.size()];
+        for (int i=0; i<values.length; i++) {
+            Document.Part p = doc.parts.get(i);
+            CharSequence buffer = p == part ? getText() : buffers.get(p);
+            values[i] = (buffer == null ? p.text : buffer).toString();
+        }
+        return values;
     }
 
     private static void apply(Spannable text, int start, int end, int kind) {

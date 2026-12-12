@@ -8,9 +8,9 @@
 
 An independent Android client for Google Docs. Built with Android platform views, Android Keystore and HTTPS. No Google Play Services, microG, bundled Google SDK, analytics or advertising. Google hosts the documents and handles account sign-in.
 
-**Early preview.** [Download the signed APK](https://github.com/MANICX100/vanilladocs/releases/download/v0.1.1/Vanilla-Docs-0.1.1.apk) and open it on Android 6 or newer. Allow installation from your download app if asked. Try the editor on the welcome screen to explore without signing in. Cloud operations require a browser, internet access, a Google account and [your own OAuth configuration](#sign-in). No shared OAuth client is bundled. An in-place upgrade preserves your existing sign-in.
+**Early preview.** [Download the signed APK](https://github.com/MANICX100/vanilladocs/releases/download/v0.1.2/Vanilla-Docs-0.1.2.apk) and open it on Android 6 or newer. Allow installation from your download app if asked. Try the editor on the welcome screen to explore without signing in. Cloud operations require a browser, internet access, a Google account and [your own OAuth configuration](#sign-in). No shared OAuth client is bundled. An in-place upgrade preserves your existing sign-in.
 
-<img src="docs/welcome.png" alt="Vanilla Docs welcome screen" width="240"> <img src="docs/editor.png" alt="Editor with a title, document body and four formatting buttons" width="240">
+<img src="docs/welcome.png" alt="Vanilla Docs welcome screen" width="240"> <img src="docs/editor.png" alt="Editor with a title, document body and four formatting buttons" width="240"> <img src="docs/find.png" alt="Find with a highlighted result and navigation arrows" width="240">
 
 ## Save highlighted text
 
@@ -30,7 +30,7 @@ Choose one of these two setups.
 
 Google [restricts custom URI schemes](https://developers.google.com/identity/protocols/oauth2/native-app). Use this path only if your console offers the [advanced opt-in](https://developers.googleblog.com/en/improving-user-safety-in-oauth-flows-through-new-oauth-custom-uri-scheme-restrictions/) and accepts the redirect. Otherwise use the web client below.
 
-1. Create an Android OAuth client for package `io.github.manicx100.vanilladocs`. For the signed v0.1.1 APK the certificate SHA-1 is `29:84:EF:5E:27:9E:48:ED:32:B3:D2:5D:0D:3C:42:17:CE:9A:15:42`. If you sign your own build, use its certificate. Google may limit registration of the same package and certificate pair across projects.
+1. Create an Android OAuth client for package `io.github.manicx100.vanilladocs`. For the signed v0.1.2 APK the certificate SHA-1 is `29:84:EF:5E:27:9E:48:ED:32:B3:D2:5D:0D:3C:42:17:CE:9A:15:42`. If you sign your own build, use its certificate. Google may limit registration of the same package and certificate pair across projects.
 2. Enable the custom URI scheme in advanced settings. The return URI is `io.github.manicx100.vanilladocs:/oauth2redirect`.
 3. Tap **Set up sign-in**, paste the Android client ID ending in `.apps.googleusercontent.com`, and continue in your browser. Choose Vanilla Docs to handle the return link.
 
@@ -46,6 +46,7 @@ Only use a relay you control. It sees authorization codes and tokens, including 
 ## Reading and editing
 
 - Browse recent documents, search by title, load more results, create and rename documents. Use the section chooser for tabs, nested tabs, table cells, headers, footers and footnotes.
+- Tap the magnifying glass beside the document title or press **Ctrl+F**. Find searches all text sections on the device, including unsaved edits, ignoring case. The arrows move between matches and wrap at either end. Tap **×** to return to the document. Find also works in view-only documents.
 - Tap the trash icon next to a document and confirm **Move to trash**. The button appears when Drive allows you to trash the file. To restore a document, open [Drive trash](https://drive.google.com/drive/trash). Vanilla Docs never permanently deletes files.
 - Select text for bold, italic, underline or strikethrough. Tap **Save** before leaving. The editor sends targeted edits and checks the revision for content changes. If another edit conflicts, share your changed section to keep a copy and reopen the document. Renaming is a separate Drive request.
 - **Layout** renders Google's PDF export one page at a time, including images and tables. [Google limits exports to 10 MB](https://developers.google.com/workspace/drive/api/reference/rest/v3/files/export). The temporary PDF uses private app cache and is removed when the viewer closes.
@@ -73,7 +74,7 @@ adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb shell am instrument -w io.github.manicx100.vanilladocs.debug.test/io.github.manicx100.vanilladocs.SmokeTest
 ```
 
-The test exercises Android Keystore, selection capture, creation, library navigation, text edits, formatting, saving PDF rendering, missing titles, trash confirmation and cancellation with simulated Google responses. For a live acceptance check, use a test account, share two lines, verify the title and both body lines in Google's web editor, then edit and reopen on Android. Modify the document in the browser while the phone holds an older copy and verify that saving the stale content is rejected.
+The test exercises Android Keystore, selection capture, creation, library navigation, text edits, formatting, cross-tab Find, saving, PDF rendering, missing titles, trash confirmation and cancellation with simulated Google responses. For a live acceptance check, use a test account, share two lines, verify the title and both body lines in Google's web editor, then edit and reopen on Android. Modify the document in the browser while the phone holds an older copy and verify that saving the stale content is rejected.
 
 ## Performance
 
@@ -81,7 +82,7 @@ The release has no runtime dependencies. It uses Android's native text and PDF r
 
 | Build | Median cold start | Idle PSS | APK |
 | --- | ---: | ---: | ---: |
-| v0.1.0 | 302 ms | 20,100 KiB | 33,135 bytes |
-| v0.1.1 | 300 ms | 20,042 KiB | 34,864 bytes |
+| v0.1.1 | 308 ms | 19,718 KiB | 34,864 bytes |
+| v0.1.2 | 300 ms | 19,779 KiB | 37,827 bytes |
 
 Fifteen process starts per clean install with `adb shell am start -W -S` on the disconnected welcome screen. Idle PSS is the median of three `dumpsys meminfo` samples, one after every five launches. Emulator measurements vary and exclude network activity.

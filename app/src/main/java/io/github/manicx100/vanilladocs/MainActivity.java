@@ -34,6 +34,8 @@ public final class MainActivity extends Activity {
     private TextView status;
     private EditText title;
     private Editor editor;
+    private Spinner sections;
+    private FindBar find;
     private Button layout;
     private AlertDialog progress;
     private Dialog preview;
@@ -62,6 +64,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (find != null) find.close();
         if (progress != null) progress.dismiss();
         if (preview != null) preview.dismiss();
         io.shutdown();
@@ -327,12 +330,21 @@ public final class MainActivity extends Activity {
             public void beforeTextChanged(CharSequence s,int a,int b,int c) {}
             public void afterTextChanged(Editable s) {}
         });
-        screen.addView(title,FULL,dp(60));
+        sections = null;
         if (doc.parts.isEmpty()) {
+            screen.addView(title,FULL,dp(60));
             screen.addView(text("No editable text in this document.",16,MUTED));
             screen.addView(button("Open in browser",MINT,this::web));
             return;
         }
+        ImageButton search = new ImageButton(this);
+        search.setImageResource(R.drawable.find);
+        search.setContentDescription("Find in document");
+        search.setBackgroundResource(android.R.drawable.list_selector_background);
+        search.setOnClickListener(v -> startFind());
+        LinearLayout titleRow = line(title);
+        titleRow.addView(search,dp(48),dp(48));
+        screen.addView(titleRow,FULL,dp(60));
         editor = new Editor(this,this::changed);
         editor.setTextSize(18);
         editor.setTextColor(INK);
@@ -344,7 +356,7 @@ public final class MainActivity extends Activity {
         box(editor,WHITE,16);
         editor.show(doc.parts.get(0));
         if (doc.parts.size()>1) {
-            Spinner sections = new Spinner(this);
+            sections = new Spinner(this);
             ArrayAdapter<Document.Part> adapter = new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,doc.parts);
             adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
             sections.setAdapter(adapter);
@@ -354,7 +366,7 @@ public final class MainActivity extends Activity {
                 public void onNothingSelected(AdapterView<?> p) {}
                 public void onItemSelected(AdapterView<?> p, View v,int i,long id) {
 
-                    current.show(loaded.parts.get(i));
+                    if (find == null) current.show(loaded.parts.get(i));
                 }
             });
             screen.addView(sections,FULL,dp(48));
@@ -382,6 +394,125 @@ public final class MainActivity extends Activity {
             tools.addView(button(demo ? "Done" : "Save",GREEN,demo ? this::back : this::save),dp(88),dp(48));
             screen.addView(tools);
         } else screen.addView(button("Open in browser",MINT,this::web));
+    }
+
+    @Override public boolean onKeyShortcut(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_F && event.isCtrlPressed() && editor != null) {
+            startFind();
+            return true;
+        }
+        return super.onKeyShortcut(keyCode,event);
+    }
+
+    private void startFind() {
+        if (busy || editor == null) return;
+        if (find == null) {
+            find = new FindBar();
+            find.open();
+        }
+        find.input.requestFocus();
+        find.input.selectAll();
+        ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(find.input,0);
+    }
+
+    private final class FindBar {
+        final EditText input = field("Find in document",16);
+        final TextView counter = text("",14,MUTED);
+        final Button previous = control("↑","Previous match",() -> move(-1));
+        final Button next = control("↓","Next match",() -> move(1));
+        final LinearLayout row = line(input);
+        final View toolbar = screen.getChildAt(0), titleRow = screen.getChildAt(1);
+        final View bottom = screen.getChildAt(screen.getChildCount()-1);
+        final BackgroundColorSpan highlight = new BackgroundColorSpan(0xffffd064);
+        final String[] snapshot = editor.snapshot(doc);
+        Future<?> pending;
+        Matches matches;
+        int generation;
+
+        Button control(String label,String description,Runnable action) {
+            Button b = button(label,PAPER,action);
+            b.setTextSize(22);
+            b.setPadding(0,0,0,0);
+            b.setContentDescription(description);
+            return b;
+        }
+
+        void open() {
+            input.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+            input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            input.setOnEditorActionListener((v,action,event) -> {
+                if (event == null || event.getAction() == KeyEvent.ACTION_DOWN) move(1);
+                return true;
+            });
+            input.addTextChangedListener(new TextWatcher() {
+                public void onTextChanged(CharSequence text,int start,int before,int count) { search(text.toString()); }
+                public void beforeTextChanged(CharSequence text,int start,int count,int after) {}
+                public void afterTextChanged(Editable text) {}
+            });
+            counter.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            row.addView(counter);
+            for (Button b : new Button[]{previous,next,control("×","Close find",this::close)})
+                row.addView(b,dp(48),dp(48));
+            previous.setEnabled(false);
+            next.setEnabled(false);
+            toolbar.setVisibility(View.GONE);
+            titleRow.setVisibility(View.GONE);
+            bottom.setVisibility(View.GONE);
+            if (sections != null) sections.setEnabled(false);
+            screen.addView(row,0,new LinearLayout.LayoutParams(FULL,dp(52)));
+            editor.setOnFocusChangeListener((v,focused) -> { if (focused) close(); });
+        }
+
+        void search(String term) {
+            if (pending != null) pending.cancel(true);
+            int version = ++generation;
+            editor.getText().removeSpan(highlight);
+            matches = null;
+            previous.setEnabled(false);
+            next.setEnabled(false);
+            counter.setText(term.isEmpty() ? "" : "…");
+            if (term.isEmpty()) return;
+            pending = io.submit(() -> {
+                Matches result = new Matches(snapshot,term);
+                runOnUiThread(() -> {
+                    if (find != this || generation != version) return;
+                    matches = result;
+                    previous.setEnabled(result.count()>1);
+                    next.setEnabled(result.count()>1);
+                    if (result.count() == 0) counter.setText("No matches");
+                    else move(0);
+                });
+            });
+        }
+
+        void move(int step) {
+            if (matches == null || matches.count()==0) return;
+            matches.move(step);
+            counter.setText(matches.number()+" / "+matches.count());
+            editor.getText().removeSpan(highlight);
+            if (sections != null) sections.setSelection(matches.section());
+            editor.show(doc.parts.get(matches.section()));
+            editor.getText().setSpan(highlight,matches.start(),matches.end(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            editor.setSelection(matches.start());
+            editor.post(() -> {
+                if (find == this && matches != null && matches.count()>0)
+                    editor.bringPointIntoView(matches.start());
+            });
+        }
+
+        void close() {
+            find = null;
+            if (pending != null) pending.cancel(true);
+            editor.getText().removeSpan(highlight);
+            editor.setOnFocusChangeListener(null);
+            if (sections != null) sections.setEnabled(true);
+            if (input.hasFocus()) ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE))
+                .hideSoftInputFromWindow(input.getWindowToken(),0);
+            screen.removeView(row);
+            toolbar.setVisibility(View.VISIBLE);
+            titleRow.setVisibility(View.VISIBLE);
+            bottom.setVisibility(View.VISIBLE);
+        }
     }
 
     private void changed() {
@@ -478,6 +609,7 @@ public final class MainActivity extends Activity {
     @Override public void onBackPressed() { back(); }
     private void back() {
         if (busy) return;
+        if (find != null) { find.close(); return; }
         if (dirty) discard(this::home);
         else if (doc != null) home();
         else finish();
@@ -489,6 +621,7 @@ public final class MainActivity extends Activity {
     }
 
     private void reset() {
+        if (find != null) find.close();
         if (screen != null)
             ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(root.getWindowToken(),0);
         root.removeAllViews();
