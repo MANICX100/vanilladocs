@@ -15,6 +15,7 @@ import org.json.JSONObject;
 public final class SmokeTest extends Instrumentation {
     private MainActivity activity;
     private volatile int saves;
+    private volatile int trashed;
     private final String sample = "Reading list\nFirst item 🙂";
 
     @Override public void onCreate(Bundle args) { super.onCreate(args); start(); }
@@ -23,14 +24,18 @@ public final class SmokeTest extends Instrumentation {
         Fake() { super(activity); }
         @Override boolean connected() { return true; }
         @Override JSONObject list(String query, String page) throws Exception {
-            return new JSONObject("{files:[{id:'doc',name:'Reading list',modifiedTime:'2026-01-01'}]}");
+            return new JSONObject("{files:[{id:'doc',name:'Reading list',modifiedTime:'2026-01-01',capabilities:{canTrash:true}},{id:'other',name:'Shared',capabilities:{canTrash:false}}]}");
         }
-        @Override Document open(String id) throws Exception {
+        @Override void trash(String id) {
+            if (!"doc".equals(id)) throw new AssertionError("Wrong document");
+            trashed++;
+        }
+        @Override Document open(String id, String name) throws Exception {
             return Document.parse(new JSONObject("""
-                {"title":"Reading list","revisionId":"v2","documentId":"doc","tabs":[
-                {"title":"Notes","tabId":"t.0","documentTab":{"body":{"content":[
+                {"revisionId":"v2","documentId":"doc","tabs":[
+                {"tabId":"t.0","documentTab":{"body":{"content":[
                 {"paragraph":{"elements":[{"startIndex":1,"textRun":{"content":"First item\\n"}}]}}]}}}]}
-                """));
+                """),name);
         }
         @Override void save(Document d, String title) throws Exception {
             Cloud.save(d,title,(url,method,params) -> {
@@ -86,6 +91,28 @@ public final class SmokeTest extends Instrumentation {
         throw new AssertionError("Button missing: "+label);
     }
 
+    private ListView library() {
+        LinearLayout screen = (LinearLayout)field("screen");
+        for (int i=0;i<screen.getChildCount();i++)
+            if (screen.getChildAt(i) instanceof ListView list) return list;
+        throw new AssertionError("Library missing");
+    }
+
+    private void chooseTrash(boolean confirm) {
+        action(() -> {
+            ViewGroup row = (ViewGroup)library().getChildAt(0);
+            row.getChildAt(2).performClick();
+        });
+        action(() -> {
+            int which = confirm ? android.R.id.button1 : android.R.id.button2;
+            for (View root : android.view.inspector.WindowInspector.getGlobalWindowViews()) {
+                View button = root.findViewById(which);
+                if (button != null && button.performClick()) return;
+            }
+            throw new AssertionError("Missing confirmation");
+        });
+    }
+
     @Override public void onStart() {
         Bundle report = new Bundle();
         try {
@@ -102,12 +129,12 @@ public final class SmokeTest extends Instrumentation {
             if (saves!=1) throw new AssertionError("Automatic save");
             action(() -> tap("Back"));
             action(() -> {
-                LinearLayout screen = (LinearLayout)field("screen");
-                for (int i=0;i<screen.getChildCount();i++) if (screen.getChildAt(i) instanceof ListView list)
-                    list.performItemClick(list.getChildAt(0),0,0);
+                ListView list = library();
+                list.performItemClick(list.getChildAt(0),0,0);
             });
             action(() -> {
                 Editor editor = (Editor)field("editor");
+                if (!"Reading list".contentEquals(((EditText)field("title")).getText())) throw new AssertionError("Missing Drive name");
                 editor.append("!");
                 editor.setSelection(0,5);
                 editor.toggle(0);
@@ -116,6 +143,16 @@ public final class SmokeTest extends Instrumentation {
             if (saves!=2) throw new AssertionError("Manual save");
             action(() -> tap("Layout"));
             action(() -> ((Dialog)field("preview")).dismiss());
+            action(() -> tap("Back"));
+            chooseTrash(false);
+            if (trashed!=0) throw new AssertionError("Cancelled trash");
+            chooseTrash(true);
+            if (trashed!=1) throw new AssertionError("Trash count");
+            action(() -> {
+                ListView list = library();
+                if (list.getCount()!=1 || ((ViewGroup)list.getChildAt(0)).getChildAt(2).isShown())
+                    throw new AssertionError("Shared document or permissions");
+            });
             action(activity::finish);
             report.putString("stream","Smoke test passed\n");
             finish(Activity.RESULT_OK,report);

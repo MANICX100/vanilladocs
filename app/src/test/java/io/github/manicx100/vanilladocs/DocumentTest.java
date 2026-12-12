@@ -24,7 +24,43 @@ public class DocumentTest {
               "childTabs":[{"tabId":"t.1","title":"Child","documentTab":{"body":{"content":[
                 {"paragraph":{"elements":[{"startIndex":1,"textRun":{"content":"\\n"}}]}}
               ]}}}]}]}
-            """));
+            """),"Drive title");
+    }
+
+    @Test public void missingTitlesKeepDriveNameAndEditableTabIds() throws Exception {
+        JSONObject json = new JSONObject("""
+            {"documentId":"d","revisionId":"v","tabs":[
+                {"tabId":"first","documentTab":{"body":{"content":[
+                    {"paragraph":{"elements":[{"startIndex":1,"textRun":{"content":"Hello\\n"}}]}}
+                ]}},"childTabs":[{"tabId":"nested","title":"  ","documentTab":{"body":{"content":[
+                    {"paragraph":{"elements":[{"startIndex":1,"textRun":{"content":"World\\n"}}]}}
+                ]}}}]}]}
+            """);
+        Document d = Document.parse(json,"Library name");
+        assertEquals("Library name",d.title);
+        assertEquals("Tab 1",d.parts.get(0).label);
+        assertEquals("Tab 1 / Tab 1",d.parts.get(1).label);
+        assertEquals("Hello",d.parts.get(0).text.toString());
+        d.parts.get(1).change(0,0,"!");
+        Cloud.save(d,d.title,(url,method,data) -> {
+            assertEquals("POST",method);
+            assertEquals("nested",data.getJSONArray("requests").getJSONObject(0).getJSONObject("insertText")
+                .getJSONObject("location").getString("tabId"));
+            return new JSONObject("{writeControl:{requiredRevisionId:'v2'}}");
+        });
+        assertEquals("Actual title",Document.parse(json.put("title","Actual title"),"Old name").title);
+        assertEquals("Fallback",Document.parse(json.put("title",JSONObject.NULL),"Fallback").title);
+    }
+
+    @Test public void trashRequiresDriveConfirmation() throws Exception {
+        Cloud.trash("chosen",(url,method,data) -> {
+            assertEquals("https://www.googleapis.com/drive/v3/files/chosen?supportsAllDrives=true&fields=trashed",url);
+            assertEquals("PATCH",method);
+            assertTrue(data.getBoolean("trashed"));
+            assertEquals(1,data.length());
+            return new JSONObject("{trashed:true}");
+        });
+        assertThrows(IOException.class,() -> Cloud.trash("chosen",(url,method,data) -> new JSONObject("{trashed:false}")));
     }
 
     @Test public void shareIncludesTitleAndCompleteSelection() throws Exception {

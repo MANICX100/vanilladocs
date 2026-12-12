@@ -187,13 +187,23 @@ class Cloud {
     JSONObject list(String query, String page) throws Exception {
         String q = "trashed=false and mimeType='application/vnd.google-apps.document'";
         if (!query.isEmpty()) q += " and name contains '" + query.replace("\\","\\\\").replace("'","\\'") + "'";
-        return api(DRIVE+"?fields=nextPageToken,files(id,name,modifiedTime)&orderBy=modifiedTime%20desc&pageSize=50"+
+        return api(DRIVE+"?fields=nextPageToken,files(id,name,modifiedTime,capabilities(canTrash))&orderBy=modifiedTime%20desc&pageSize=50"+
             "&supportsAllDrives=true&includeItemsFromAllDrives=true&q="+Uri.encode(q)+
             (page.isEmpty() ? "" : "&pageToken="+Uri.encode(page)), "GET", null);
     }
 
-    Document open(String id) throws Exception {
-        return Document.parse(api(DOCS+"/"+Uri.encode(id)+"?includeTabsContent=true","GET",null));
+    Document open(String id, String name) throws Exception {
+        return Document.parse(api(DOCS+"/"+Uri.encode(id)+"?includeTabsContent=true","GET",null),name);
+    }
+
+    void trash(String id) throws Exception {
+        trash(Uri.encode(id),this::api);
+    }
+
+    static void trash(String id, Request api) throws Exception {
+        JSONObject result = api.send(DRIVE+"/"+id+"?supportsAllDrives=true&fields=trashed",
+            "PATCH",new JSONObject().put("trashed",true));
+        if (!result.optBoolean("trashed")) throw new IOException("Drive didn’t confirm the move to trash. Refresh to check.");
     }
 
     void save(Document d, String name) throws Exception {

@@ -218,8 +218,8 @@ public final class MainActivity extends Activity {
         screen.addView(line(text(query.isEmpty() ? "Recently edited" : "Search results",15,MUTED),
             button("Refresh",PAPER,() -> fetch(false))));
         ListView list = new ListView(this);
-        list.setDividerHeight(dp(6));
         list.setDivider(new ColorDrawable(PAPER));
+        list.setDividerHeight(dp(6));
         list.setAdapter(new BaseAdapter() {
             public int getCount() { return files.size() + (page.isEmpty()?0:1); }
             public Object getItem(int i) { return i < files.size() ? files.get(i) : null; }
@@ -233,17 +233,30 @@ public final class MainActivity extends Activity {
                     name.setEllipsize(TextUtils.TruncateAt.END);
                     TextView date = text("",13,MUTED);
                     row = line(name,date);
-                    box(row,WHITE,14);
+                    box(row,WHITE,0);
+                    row.setPadding(dp(12),dp(4),dp(4),dp(4));
+                    ImageButton trash = new ImageButton(MainActivity.this);
+                    trash.setImageResource(R.drawable.trash);
+                    trash.setFocusable(false);
+                    trash.setOnClickListener(v -> confirmTrash((JSONObject)v.getTag(),this));
+                    row.addView(trash,dp(48),dp(48));
                 }
                 JSONObject file = files.get(i);
-                ((TextView)row.getChildAt(0)).setText(file.optString("name"));
-                ((TextView)row.getChildAt(1)).setText(file.optString("modifiedTime").split("T")[0]);
+                String name = fileName(file);
+                ((TextView)row.getChildAt(0)).setText(name);
+                String date = file.optString("modifiedTime");
+                ((TextView)row.getChildAt(1)).setText(date.substring(0,Math.min(10,date.length())));
+                View trash = row.getChildAt(2);
+                JSONObject permissions = file.optJSONObject("capabilities");
+                trash.setVisibility(permissions != null && permissions.optBoolean("canTrash") ? View.VISIBLE : View.GONE);
+                trash.setTag(file);
+                trash.setContentDescription("Delete " + name);
                 return row;
             }
         });
         list.setOnItemClickListener((p,v,i,id) -> {
             if (i == files.size()) fetch(true);
-            else open(files.get(i).optString("id"));
+            else open(files.get(i));
         });
         screen.addView(list,weight());
         TextView empty = text("No documents here yet",17,MUTED);
@@ -269,8 +282,28 @@ public final class MainActivity extends Activity {
             .setNegativeButton("Cancel",null).show();
     }
 
-    private void open(String id) {
-        run("Opening…",() -> cloud.open(id),value -> {doc=value; edit(false);});
+    private static String fileName(JSONObject file) {
+        return Document.name(file,"name","Untitled document");
+    }
+
+    private void open(JSONObject file) {
+        run("Opening…",() -> cloud.open(file.getString("id"),fileName(file)),value -> {doc=value; edit(false);});
+    }
+
+    private void confirmTrash(JSONObject file, BaseAdapter adapter) {
+        if (busy) return;
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Move document to trash?")
+            .setMessage("“" + fileName(file) + "” will move to Google Drive’s trash. You can restore it from Drive.")
+            .setNegativeButton("Cancel",null)
+            .setPositiveButton("Move to trash",(d,w) -> run("Moving to trash…",() -> {
+                cloud.trash(file.getString("id"));
+                return file;
+            },removed -> {
+                files.remove(removed);
+                adapter.notifyDataSetChanged();
+                toast("Moved to Drive trash");
+            })).show();
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE).setTextColor(0xff99382a);
     }
 
     private void edit(boolean demo) {

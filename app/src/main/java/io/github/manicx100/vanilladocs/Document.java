@@ -29,12 +29,20 @@ final class Document {
         return d;
     }
 
-    static Document parse(JSONObject json) throws JSONException {
+    static String name(JSONObject object, String field, String fallback) {
+        String value = object.isNull(field) ? "" : object.optString(field);
+        return value.trim().isEmpty() ? fallback : value;
+    }
+
+    static Document parse(JSONObject json, String driveName) throws JSONException {
         Document d = new Document();
         d.id = json.getString("documentId");
-        d.title = json.getString("title");
+        d.title = name(json,"title",driveName);
         d.revision = json.optString("revisionId", "");
-        d.tabs(json.getJSONArray("tabs"), "");
+        JSONArray tabs = json.optJSONArray("tabs");
+        if (tabs == null || tabs.length() == 0)
+            d.read(json.getJSONObject("body"),"Body",null,null);
+        else d.tabs(tabs, "");
         for (Part p : d.parts) {
             int n = p.text.length();
             if (n > 0 && p.text.charAt(n-1) == '\n') p.text.setLength(n-1);
@@ -45,7 +53,9 @@ final class Document {
     private void tabs(JSONArray tabs, String prefix) throws JSONException {
         for (int i = 0; tabs != null && i < tabs.length(); i++) {
             JSONObject tab = tabs.getJSONObject(i), data = tab.getJSONObject("documentTab");
-            String name = prefix + tab.getString("title"), id = tab.getString("tabId");
+            String name = prefix + name(tab,"title","Tab " + (i+1));
+            // An omitted tab ID targets the first tab. Never guess for other tabs.
+            String id = prefix.isEmpty() && i == 0 ? tab.optString("tabId",null) : tab.getString("tabId");
             read(data.getJSONObject("body"), name, id, null);
             for (String type : new String[]{"headers","footers","footnotes"}) {
                 JSONObject segments = data.optJSONObject(type);
