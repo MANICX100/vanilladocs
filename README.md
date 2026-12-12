@@ -1,0 +1,86 @@
+# Vanilla Docs
+
+[![Release](https://img.shields.io/github/v/release/MANICX100/vanilladocs?include_prereleases)](https://github.com/MANICX100/vanilladocs/releases)
+[![Downloads](https://img.shields.io/github/downloads/MANICX100/vanilladocs/total)](https://github.com/MANICX100/vanilladocs/releases)
+![Android 6+](https://img.shields.io/badge/Android-6%2B-116456)
+![Java 17](https://img.shields.io/badge/Java-17-116456)
+![Play Services free](https://img.shields.io/badge/Play_Services-none-116456)
+
+An independent Android client for Google Docs. Built with Android platform views, Android Keystore and HTTPS. No Google Play Services, microG, bundled Google SDK, analytics or advertising. Google hosts the documents and handles account sign-in.
+
+**Early preview.** [Download the signed APK](https://github.com/MANICX100/vanilladocs/releases/download/v0.1.0/Vanilla-Docs-0.1.0.apk) and open it on Android 6 or newer. Allow installation from your download app if asked. Try the editor on the welcome screen to explore without signing in. Cloud operations require a browser, internet access, a Google account and [your own OAuth configuration](#sign-in). No shared OAuth client is bundled. Live Google sign-in and document writes still need validation with a configured account.
+
+<img src="docs/welcome.png" alt="Vanilla Docs welcome screen" width="240"> <img src="docs/editor.png" alt="Editor with a title, document body and four formatting buttons" width="240">
+
+## Save highlighted text
+
+1. Highlight text in another app and choose **Share → Vanilla Docs** or **Save to Vanilla Docs** in the selection menu.
+2. Once connected, Vanilla Docs creates a Google document automatically and opens it. The first nonblank line supplies the title, capped at 120 Unicode code points. The body includes the entire selection, including that line. Line endings are normalized and unsupported control and private-use characters are removed.
+3. Wait for **Saved**. If a write fails, keep the editor open. Once Google returns a document ID, a retry in the same editor uses that ID. Check Drive before retrying if the original create request timed out.
+
+If signed out, the latest shared selection is encrypted locally until sign-in. A new selection replaces the pending one. Choose **Discard selection** to clear it. Any app can send a text intent that launches this foreground action, so connect only on a phone where you trust the installed apps.
+
+## Sign-in
+
+In [Google Cloud](https://console.cloud.google.com/), create a project, enable the [Docs API](https://console.cloud.google.com/apis/library/docs.googleapis.com) and [Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com), and configure Google Auth Platform branding, audience and data access. For personal testing, add your account as a test user. The app requests the restricted scope `https://www.googleapis.com/auth/drive` to search, open and rename existing documents as well as create new ones. **This grants access to all of Drive.** The app limits its library to Google Docs. Public distribution of a shared OAuth client may require [Google verification](https://developers.google.com/workspace/drive/api/guides/api-specific-auth).
+
+Choose one of these two setups.
+
+### Android client when available
+
+Google [restricts custom URI schemes](https://developers.google.com/identity/protocols/oauth2/native-app). Use this path only if your console offers the [advanced opt-in](https://developers.googleblog.com/en/improving-user-safety-in-oauth-flows-through-new-oauth-custom-uri-scheme-restrictions/) and accepts the redirect. Otherwise use the web client below.
+
+1. Create an Android OAuth client for package `io.github.manicx100.vanilladocs`. For the signed v0.1.0 APK the certificate SHA-1 is `29:84:EF:5E:27:9E:48:ED:32:B3:D2:5D:0D:3C:42:17:CE:9A:15:42`. If you sign your own build, use its certificate. Google may limit registration of the same package and certificate pair across projects.
+2. Enable the custom URI scheme in advanced settings. The return URI is `io.github.manicx100.vanilladocs:/oauth2redirect`.
+3. Tap **Set up sign-in**, paste the Android client ID ending in `.apps.googleusercontent.com`, and continue in your browser. Choose Vanilla Docs to handle the return link.
+
+### Web client with your own HTTPS relay
+
+1. Create a Cloudflare Worker using [relay/worker.js](relay/worker.js) as the module. Deploy it on a dedicated HTTPS origin you control. Disable request logging and tracing, including logs of URLs with query strings.
+2. Create a **Web application** OAuth client. Register the exact authorized redirect URI `https://YOUR-HOST/callback`.
+3. Set Worker secrets `CLIENT_ID` and `CLIENT_SECRET` from that client and redeploy. Check that `https://YOUR-HOST/client` returns only the public client ID.
+4. Enter `https://YOUR-HOST` in **Set up sign-in**, with no trailing slash. Complete consent in your browser and tap **Return to Vanilla Docs**.
+
+Only use a relay you control. It sees authorization codes and tokens, including refresh tokens. The client secret stays on the server. Documents go directly between the phone and Google. Both flows use a random state and PKCE. The app encrypts the refresh token with Android Keystore. **Account → Disconnect** removes the local sign-in. [Revoke Google access](https://myaccount.google.com/permissions) separately.
+
+## Reading and editing
+
+- Browse recent documents, search by title, load more results, create and rename documents. Use the section chooser for tabs, nested tabs, table cells, headers, footers and footnotes.
+- Select text for bold, italic, underline or strikethrough. Tap **Save** before leaving. The editor sends targeted edits and checks the revision for content changes. If another edit conflicts, share your changed section to keep a copy and reopen the document. Renaming is a separate Drive request.
+- **Layout** renders Google's PDF export one page at a time, including images and tables. [Google limits exports to 10 MB](https://developers.google.com/workspace/drive/api/reference/rest/v3/files/export). The temporary PDF uses private app cache and is removed when the viewer closes.
+- **Share** sends the current section as text. It does not change document permissions.
+
+The editor handles text and basic formatting. It does not offer image insertion, structural table editing, comments, suggestions, full layout editing or live collaboration. Text runs around unsupported objects may appear in separate sections. Unsaved edits are held in memory and can be lost if Android kills the process. There is no offline sync. The welcome-screen editor is a disposable preview.
+
+## Build and test
+
+Use JDK 17 or 21, Android SDK platform 36 and build tools 35 or newer. Set `ANDROID_HOME` to your SDK directory.
+
+```sh
+./gradlew assembleDebug testReleaseUnitTest lintRelease
+bun test relay
+```
+
+The debug package has a `.debug` suffix. For a signed release set `VANILLA_STORE` to the absolute keystore path and `VANILLA_PASSWORD` to the store and key password. Use key alias `vanilla`. Run `./gradlew assembleRelease`. Keep the signing key and password outside the repository.
+
+On a fresh AOSP emulator, run the simulated account test with the following commands.
+
+```sh
+./gradlew assembleDebug assembleDebugAndroidTest
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb shell am instrument -w io.github.manicx100.vanilladocs.debug.test/io.github.manicx100.vanilladocs.SmokeTest
+```
+
+The test exercises Android Keystore, selection capture, creation, library navigation, text edits, formatting, saving and PDF rendering with simulated Google responses. For a live acceptance check, use a test account, share two lines, verify the title and both body lines in Google's web editor, then edit and reopen on Android. Modify the document in the browser while the phone holds an older copy and verify that saving the stale content is rejected.
+
+## Performance
+
+The release has no runtime dependencies. It uses Android's native text and PDF rendering, one background thread for cloud operations, paged lists and batched edits. Consecutive typing is coalesced. The first repository revision had no app to benchmark. On a Pixel 5 AOSP API 34 x86_64 emulator, the last two signed builds measured as follows.
+
+| Build | Median cold start | Idle PSS | APK |
+| --- | ---: | ---: | ---: |
+| Earlier preview | 337 ms | 20,506 KiB | 32,766 bytes |
+| v0.1.0 | 313 ms | 20,026 KiB | 33,135 bytes |
+
+Nine process starts per build with `adb shell am start -W -S` on the disconnected welcome screen, followed by one `dumpsys meminfo` sample. Emulator measurements vary and exclude network activity.

@@ -1,0 +1,44 @@
+plugins {
+    id 'com.android.application' version '8.13.2'
+}
+
+android {
+    namespace 'io.github.manicx100.vanilladocs'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'io.github.manicx100.vanilladocs'
+        testInstrumentationRunner "io.github.manicx100.vanilladocs.SmokeTest"
+        minSdk 23
+        targetSdk 36
+        versionCode 1
+        versionName '0.1.0'
+    }
+    signingConfigs {
+        if (System.getenv('VANILLA_STORE')) {
+            production {
+                storeFile file(System.getenv('VANILLA_STORE'))
+                storePassword System.getenv('VANILLA_PASSWORD')
+                keyAlias 'vanilla'
+                keyPassword System.getenv('VANILLA_PASSWORD')
+            }
+        }
+    }
+    buildTypes {
+        debug { applicationIdSuffix ".debug" }
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+            if (System.getenv('VANILLA_STORE')) signingConfig signingConfigs.production
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20250517'
+}
