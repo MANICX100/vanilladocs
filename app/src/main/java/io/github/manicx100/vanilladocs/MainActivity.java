@@ -26,6 +26,15 @@ public final class MainActivity extends Activity {
     private FrameLayout root;
     private LinearLayout screen;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private final ExecutorService lists = Executors.newSingleThreadExecutor();
+    private Future<?> refresh;
+    private int generation;
+    private long updated;
+    private boolean reported;
+    private BaseAdapter adapter;
+    private TextView listLabel, empty;
+    private ListView list;
+    private List<JSONObject> recent;
     private boolean busy, dirty;
     private Document doc;
     private String query="", page="";
@@ -63,7 +72,14 @@ public final class MainActivity extends Activity {
         receive(intent);
     }
 
+    @Override protected void onRestart() {
+        super.onRestart();
+        if (list != null && refresh == null && !busy && needsRefresh()) fetch(false);
+    }
+
     @Override protected void onDestroy() {
+        stopRefresh();
+        lists.shutdownNow();
         if (find != null) find.close();
         if (progress != null) progress.dismiss();
         if (preview != null) preview.dismiss();
@@ -101,6 +117,7 @@ public final class MainActivity extends Activity {
     }
 
     private void createShared(String text) {
+        restoreRecent();
         doc = Document.draft(text);
         edit(false);
         changed();
@@ -113,10 +130,89 @@ public final class MainActivity extends Activity {
 
         editor = null;
         title = null;
+        sections = null;
+        status = null;
+        layout = null;
         if (cloud.connected()) {
             library();
-            fetch(false);
+            if (recent == null) empty.setText("Loading documents…");
+            else if (needsRefresh()) fetch(false);
         } else welcome();
+    }
+
+    private boolean needsRefresh() {
+        return updated == 0 || SystemClock.elapsedRealtime()-updated > 60000;
+    }
+
+    private void restoreRecent() {
+        if (recent != null) return;
+        String session = cloud.session();
+        int request = generation;
+        io.execute(() -> {
+            List<JSONObject> cached = rows(cloud.recent());
+            runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing() || recent != null || !session.equals(cloud.session())) return;
+                recent = cached;
+                if (query.isEmpty() && files.isEmpty() && !cached.isEmpty()) {
+                    files.addAll(cached);
+                    if (list != null) {
+                        listLabel.setText("Saved list");
+                        showRows();
+                    }
+                }
+                if (request != generation || list == null) return;
+                // On a cache hit, let Android lay out the rows before starting auth and TLS.
+                if (cached.isEmpty()) fetch(false);
+                else list.post(() -> { if (request == generation) fetch(false); });
+            });
+        });
+    }
+
+    private static List<JSONObject> rows(JSONArray items) {
+        List<JSONObject> rows = new ArrayList<>(items.length());
+        for (int i=0; i<items.length(); i++) {
+            JSONObject file = items.optJSONObject(i);
+            if (file != null && !file.optString("id").isEmpty()) rows.add(file);
+        }
+        return rows;
+    }
+
+    private static boolean samePage(List<JSONObject> old, List<JSONObject> fresh) {
+        if (old == null || old.size() != fresh.size()) return false;
+        for (int i=0;i<old.size();i++) {
+            JSONObject a = old.get(i), b = fresh.get(i);
+            if (!a.optString("id").equals(b.optString("id")) ||
+                !a.optString("name").equals(b.optString("name")) ||
+                !a.optString("modifiedTime").equals(b.optString("modifiedTime")) ||
+                canTrash(a) != canTrash(b)) return false;
+        }
+        return true;
+    }
+
+    private static boolean canTrash(JSONObject file) {
+        JSONObject permissions = file.optJSONObject("capabilities");
+        return permissions != null && permissions.optBoolean("canTrash");
+    }
+
+    private void remember() {
+        String session = cloud.session();
+        JSONArray snapshot = new JSONArray(recent);
+        io.execute(() -> cloud.remember(snapshot,session));
+    }
+
+    private void showRows() {
+        adapter.notifyDataSetChanged();
+        if (!reported && !files.isEmpty()) {
+            reported = true;
+            list.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+                final ListView view = list;
+                public boolean onPreDraw() {
+                    view.getViewTreeObserver().removeOnPreDrawListener(this);
+                    reportFullyDrawn();
+                    return true;
+                }
+            });
+        }
     }
 
     private interface Consumer<T> { void accept(T result); }
@@ -206,24 +302,30 @@ public final class MainActivity extends Activity {
 
     private void library() {
         reset();
+        restoreRecent();
         screen.addView(line(heading("Documents",30),button("Account",MINT,this::account)));
         gap(screen,12);
-        EditText search = field("Search by title",17);
-        search.setText(query);
-        search.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
-        search.setOnEditorActionListener((v,a,e) -> {
-            query = v.getText().toString().trim();
-            fetch(false);
-            return true;
-        });
-        screen.addView(line(search,button("Search",WHITE,() -> {query = search.getText().toString().trim(); fetch(false);})));
+        LinearLayout search = line();
+        screen.addView(search,FULL,dp(48));
+        if (query.isEmpty()) {
+            TextView prompt = text("Search by title",17,MUTED);
+            box(prompt,WHITE,0);
+            prompt.setPadding(dp(14),0,dp(14),0);
+            prompt.setGravity(Gravity.CENTER_VERTICAL);
+            prompt.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.find,0,0,0);
+            prompt.setCompoundDrawablePadding(dp(12));
+            prompt.setFocusable(true);
+            prompt.setOnClickListener(v -> searchField(search,true));
+            search.addView(prompt,FULL,FULL);
+        } else searchField(search,false);
         gap(screen,10);
-        screen.addView(line(text(query.isEmpty() ? "Recently edited" : "Search results",15,MUTED),
+        listLabel = text(query.isEmpty() ? "Recently edited" : "Search results",15,MUTED);
+        screen.addView(line(listLabel,
             button("Refresh",PAPER,() -> fetch(false))));
-        ListView list = new ListView(this);
+        list = new ListView(this);
         list.setDivider(new ColorDrawable(PAPER));
         list.setDividerHeight(dp(6));
-        list.setAdapter(new BaseAdapter() {
+        adapter = new BaseAdapter() {
             public int getCount() { return files.size() + (page.isEmpty()?0:1); }
             public Object getItem(int i) { return i < files.size() ? files.get(i) : null; }
             public long getItemId(int i) { return i; }
@@ -241,7 +343,7 @@ public final class MainActivity extends Activity {
                     ImageButton trash = new ImageButton(MainActivity.this);
                     trash.setImageResource(R.drawable.trash);
                     trash.setFocusable(false);
-                    trash.setOnClickListener(v -> confirmTrash((JSONObject)v.getTag(),this));
+                    trash.setOnClickListener(v -> confirmTrash((JSONObject)v.getTag()));
                     row.addView(trash,dp(48),dp(48));
                 }
                 JSONObject file = files.get(i);
@@ -250,38 +352,118 @@ public final class MainActivity extends Activity {
                 String date = file.optString("modifiedTime");
                 ((TextView)row.getChildAt(1)).setText(date.substring(0,Math.min(10,date.length())));
                 View trash = row.getChildAt(2);
-                JSONObject permissions = file.optJSONObject("capabilities");
-                trash.setVisibility(permissions != null && permissions.optBoolean("canTrash") ? View.VISIBLE : View.GONE);
+                trash.setVisibility(canTrash(file) ? View.VISIBLE : View.GONE);
                 trash.setTag(file);
                 trash.setContentDescription("Delete " + name);
                 return row;
             }
-        });
+        };
+        list.setAdapter(adapter);
         list.setOnItemClickListener((p,v,i,id) -> {
             if (i == files.size()) fetch(true);
             else open(files.get(i));
         });
         screen.addView(list,weight());
-        TextView empty = text("No documents here yet",17,MUTED);
+        empty = text("No documents here yet",17,MUTED);
         screen.addView(empty,weight());
         list.setEmptyView(empty);
         gap(screen,12);
         screen.addView(button("＋  New document",GREEN,() -> { doc = Document.draft(""); edit(false); }),FULL,dp(54));
     }
 
+    private void searchField(LinearLayout row,boolean focus) {
+        row.removeAllViews();
+        EditText input = field("Search by title",17);
+        input.setText(query);
+        input.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        input.setOnEditorActionListener((v,a,e) -> {
+            if (e == null || e.getAction() == KeyEvent.ACTION_DOWN) search(input);
+            return true;
+        });
+        row.addView(input,new LinearLayout.LayoutParams(0,FULL,1));
+        row.addView(button("Search",WHITE,() -> search(input)));
+        if (focus) {
+            input.requestFocus();
+            ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(input,0);
+        }
+    }
+
+    private void search(EditText field) {
+        ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(field.getWindowToken(),0);
+        String term = field.getText().toString().trim();
+        if (!term.equals(query)) {
+            query = term;
+            updated = 0;
+            page = "";
+            files.clear();
+            if (term.isEmpty() && recent != null) files.addAll(recent);
+            showRows();
+            list.setSelection(0);
+        }
+        fetch(false);
+    }
+
+    private void stopRefresh() {
+        generation++;
+        if (refresh != null) refresh.cancel(true);
+        refresh = null;
+    }
+
     private void fetch(boolean more) {
-        run("Loading documents…",() -> cloud.list(query,more?page:""),result -> {
-            if (!more) files.clear();
-            JSONArray items = result.optJSONArray("files");
-            if (items != null) for (int i=0;i<items.length();i++) files.add(items.optJSONObject(i));
-            page = result.optString("nextPageToken","");
-            library();
+        stopRefresh();
+        int request = generation;
+        String term = query, token = more ? page : "";
+        listLabel.setText(more ? "Loading more…" : files.isEmpty() ? "Updating…" : "Saved list · Updating…");
+        empty.setText("Loading documents…");
+        refresh = lists.submit(() -> {
+            try {
+                JSONObject result = cloud.list(term,token);
+                List<JSONObject> fresh = rows(result.getJSONArray("files"));
+                runOnUiThread(() -> {
+                    if (request != generation) return;
+                    refresh = null;
+                    boolean unchanged = !more && samePage(files,fresh);
+                    if (!more && term.isEmpty() && !samePage(recent,fresh)) {
+                        recent = fresh;
+                        remember();
+                    }
+                    if (!unchanged) {
+                        if (!more) files.clear();
+                        files.addAll(fresh);
+                    }
+                    updated = SystemClock.elapsedRealtime();
+                    boolean wasLastPage = page.isEmpty();
+                    page = result.optString("nextPageToken","");
+                    listLabel.setText(term.isEmpty() ? "Recently edited" : "Search results");
+                    empty.setText(term.isEmpty() ? "No documents here yet" : "No matching documents");
+                    if (!unchanged || wasLastPage != page.isEmpty()) showRows();
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    if (request != generation) return;
+                    refresh = null;
+                    updated = 0;
+                    listLabel.setText(files.isEmpty() ? "Couldn’t load documents" : "Saved list · Update failed");
+                    String reason = error.getClass() == IOException.class
+                        ? error.getMessage() : "Check your connection and tap Refresh.";
+                    empty.setText(reason);
+                    if (!files.isEmpty()) toast(reason);
+                });
+            }
         });
     }
 
     private void account() {
         new AlertDialog.Builder(this).setTitle("Google Drive").setMessage("Disconnect to remove sign-in data from this phone. You can revoke access in your Google account.")
-            .setPositiveButton("Disconnect",(d,w) -> { cloud.disconnect(); files.clear(); query=page=""; home(); })
+            .setPositiveButton("Disconnect",(d,w) -> {
+                stopRefresh();
+                cloud.disconnect();
+                recent = null;
+                files.clear();
+                updated = 0;
+                query=page="";
+                home();
+            })
             .setNegativeButton("Cancel",null).show();
     }
 
@@ -293,19 +475,34 @@ public final class MainActivity extends Activity {
         run("Opening…",() -> cloud.open(file.getString("id"),fileName(file)),value -> {doc=value; edit(false);});
     }
 
-    private void confirmTrash(JSONObject file, BaseAdapter adapter) {
+    private static boolean remove(List<JSONObject> rows,String id) {
+        for (int i=0;i<rows.size();i++) {
+            if (id.equals(rows.get(i).optString("id"))) {
+                rows.remove(i);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void confirmTrash(JSONObject file) {
         if (busy) return;
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Move document to trash?")
             .setMessage("“" + fileName(file) + "” will move to Google Drive’s trash. You can restore it from Drive.")
             .setNegativeButton("Cancel",null)
-            .setPositiveButton("Move to trash",(d,w) -> run("Moving to trash…",() -> {
-                cloud.trash(file.getString("id"));
-                return file;
-            },removed -> {
-                files.remove(removed);
-                adapter.notifyDataSetChanged();
-                toast("Moved to Drive trash");
-            })).show();
+            .setPositiveButton("Move to trash",(d,w) -> {
+                stopRefresh();
+                listLabel.setText(query.isEmpty() ? "Recently edited" : "Search results");
+                run("Moving to trash…",() -> {
+                    cloud.trash(file.getString("id"));
+                    return file.getString("id");
+                },id -> {
+                    remove(files,id);
+                    if (recent != null && remove(recent,id)) remember();
+                    adapter.notifyDataSetChanged();
+                    toast("Moved to Drive trash");
+                });
+            }).show();
         dialog.getButton(DialogInterface.BUTTON_POSITIVE).setTextColor(0xff99382a);
     }
 
@@ -523,11 +720,30 @@ public final class MainActivity extends Activity {
     private void save() {
         String name = title.getText().toString().trim();
         final String value = name.isEmpty() ? "Untitled document" : name;
+        boolean created = doc.id == null;
         run("Saving to Drive…",() -> {
             cloud.save(doc,value);
             cloud.clearShare();
-            return doc.id;
-        },id -> {
+            java.text.SimpleDateFormat date = new java.text.SimpleDateFormat("yyyy-MM-dd",Locale.ROOT);
+            date.setTimeZone(TimeZone.getTimeZone("UTC"));
+            JSONObject permissions = created ? new JSONObject().put("canTrash",true) : null;
+            for (JSONObject previous : files) {
+                if (doc.id.equals(previous.optString("id"))) {
+                    permissions = previous.optJSONObject("capabilities");
+                    break;
+                }
+            }
+            return new JSONObject().put("id",doc.id).put("name",value).put("modifiedTime",date.format(new Date()))
+                .put("capabilities",permissions);
+        },file -> {
+            if (recent == null) recent = new ArrayList<>();
+            remove(recent,doc.id);
+            recent.add(0,file);
+            if (recent.size()>50) recent.remove(50);
+            remember();
+            remove(files,doc.id);
+            if (query.isEmpty() || value.regionMatches(true,0,query,0,query.length())) files.add(0,file);
+            updated = 0;
             layout.setVisibility(View.VISIBLE);
             title.setText(value);
             dirty = false;
@@ -621,6 +837,10 @@ public final class MainActivity extends Activity {
     }
 
     private void reset() {
+        stopRefresh();
+        list = null;
+        adapter = null;
+        empty = listLabel = null;
         if (find != null) find.close();
         if (screen != null)
             ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(root.getWindowToken(),0);

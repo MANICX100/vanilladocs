@@ -8,7 +8,9 @@ import android.view.*;
 import android.widget.*;
 import java.io.OutputStream;
 import java.lang.reflect.Field;
+import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicReference;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /** Runs on a fresh debug install with no Google account, GMS or network. */
@@ -21,9 +23,17 @@ public final class SmokeTest extends Instrumentation {
     @Override public void onCreate(Bundle args) { super.onCreate(args); start(); }
 
     private final class Fake extends Cloud {
+        final CountDownLatch loading = new CountDownLatch(1), release = new CountDownLatch(1);
+        int requests;
         Fake() { super(activity); }
         @Override boolean connected() { return true; }
         @Override JSONObject list(String query, String page) throws Exception {
+            if (++requests == 1) {
+                loading.countDown();
+                if (!release.await(5,TimeUnit.SECONDS)) throw new AssertionError("Blocked by refresh");
+                throw new java.net.UnknownHostException();
+            }
+            if (!query.isEmpty()) return new JSONObject("{files:[{id:'search',name:'Filtered'}]}");
             return new JSONObject("{files:[{id:'doc',name:'Reading list',modifiedTime:'2026-01-01',capabilities:{canTrash:true}},{id:'other',name:'Shared',capabilities:{canTrash:false}}]}");
         }
         @Override void trash(String id) {
@@ -131,6 +141,52 @@ public final class SmokeTest extends Instrumentation {
         throw new AssertionError("Library missing");
     }
 
+    private void awaitRefresh() throws Exception {
+        ((ExecutorService)field("lists")).submit(() -> {}).get(5,TimeUnit.SECONDS);
+        waitForIdleSync();
+        ((ExecutorService)field("io")).submit(() -> {}).get(5,TimeUnit.SECONDS);
+        waitForIdleSync();
+    }
+
+    private void checkCache(Fake fake) throws Exception {
+        JSONArray seed = new JSONArray("[{id:'cached',name:'Cached title'}]");
+        fake.remember(seed,fake.session());
+        if (!new Cloud(activity).recent().getJSONObject(0).getString("id").equals("cached"))
+            throw new AssertionError("Could not restore recent documents");
+        action(() -> tap("Try the editor"));
+        action(() -> tap("Back"));
+        if (!fake.loading.await(3,TimeUnit.SECONDS)) throw new AssertionError("Refresh missing");
+        ((ExecutorService)field("io")).submit(() -> {}).get(3,TimeUnit.SECONDS);
+        waitForIdleSync();
+        action(() -> {
+            if (library().getCount()!=1 || (boolean)field("busy")) throw new AssertionError("Cached list blocked");
+        });
+        fake.release.countDown();
+        awaitRefresh();
+        action(() -> {
+            if (library().getCount()!=1) throw new AssertionError("Offline cache lost");
+            tap("Refresh");
+        });
+        awaitRefresh();
+        action(() -> {
+            if (library().getCount()!=2) throw new AssertionError("Refresh did not replace cache");
+            java.util.ArrayList<View> views = new java.util.ArrayList<>();
+            activity.getWindow().getDecorView().findViewsWithText(views,"Search by title",View.FIND_VIEWS_WITH_TEXT);
+            views.get(0).performClick();
+            ((EditText)activity.getCurrentFocus()).setText("Filtered");
+            tap("Search");
+        });
+        awaitRefresh();
+        action(() -> {
+            if (library().getCount()!=1) throw new AssertionError("Filtered results missing");
+            ((EditText)activity.getCurrentFocus()).setText("");
+            tap("Search");
+            if (library().getCount()!=2) throw new AssertionError("Search overwrote recent documents");
+        });
+        awaitRefresh();
+        if (fake.recent().length()!=2) throw new AssertionError("First page not persisted");
+    }
+
     private void chooseTrash(boolean confirm) {
         action(() -> {
             ViewGroup row = (ViewGroup)library().getChildAt(0);
@@ -157,10 +213,12 @@ public final class SmokeTest extends Instrumentation {
             fake.store("test",sample);
             if (!sample.equals(fake.read("test"))) throw new AssertionError("Keystore");
             cloud.set(activity,fake);
+            checkCache(fake);
             action(() -> callActivityOnNewIntent(activity,new Intent(Intent.ACTION_PROCESS_TEXT)
                 .putExtra(Intent.EXTRA_PROCESS_TEXT,sample).setType("text/plain")));
             if (saves!=1) throw new AssertionError("Automatic save");
             action(() -> tap("Back"));
+            awaitRefresh();
             action(() -> {
                 ListView list = library();
                 list.performItemClick(list.getChildAt(0),0,0);
@@ -205,10 +263,19 @@ public final class SmokeTest extends Instrumentation {
             action(() -> tap("Layout"));
             action(() -> ((Dialog)field("preview")).dismiss());
             action(() -> tap("Back"));
+            awaitRefresh();
             chooseTrash(false);
             if (trashed!=0) throw new AssertionError("Cancelled trash");
             chooseTrash(true);
             if (trashed!=1) throw new AssertionError("Trash count");
+            awaitRefresh();
+            JSONArray remaining = fake.recent();
+            if (remaining.length()!=1 || !"other".equals(remaining.getJSONObject(0).getString("id")))
+                throw new AssertionError("Trashed document cached");
+            String old = fake.session();
+            fake.disconnect();
+            fake.remember(remaining,old);
+            if (fake.recent().length()!=0) throw new AssertionError("Stale cache after disconnect");
             action(() -> {
                 ListView list = library();
                 if (list.getCount()!=1 || ((ViewGroup)list.getChildAt(0)).getChildAt(2).isShown())

@@ -8,7 +8,7 @@
 
 An independent Android client for Google Docs. Built with Android platform views, Android Keystore and HTTPS. No Google Play Services, microG, bundled Google SDK, analytics or advertising. Google hosts the documents and handles account sign-in.
 
-**Early preview.** [Download the signed APK](https://github.com/MANICX100/vanilladocs/releases/download/v0.1.2/Vanilla-Docs-0.1.2.apk) and open it on Android 6 or newer. Allow installation from your download app if asked. Try the editor on the welcome screen to explore without signing in. Cloud operations require a browser, internet access, a Google account and [your own OAuth configuration](#sign-in). No shared OAuth client is bundled. An in-place upgrade preserves your existing sign-in.
+**Early preview.** [Download the signed APK](https://github.com/MANICX100/vanilladocs/releases/download/v0.1.3/Vanilla-Docs-0.1.3.apk) and open it on Android 6 or newer. Allow installation from your download app if asked. Try the editor on the welcome screen to explore without signing in. Cloud operations require a browser, internet access, a Google account and [your own OAuth configuration](#sign-in). No shared OAuth client is bundled. An in-place upgrade preserves your existing sign-in.
 
 <img src="docs/welcome.png" alt="Vanilla Docs welcome screen" width="240"> <img src="docs/editor.png" alt="Editor with a title, document body and four formatting buttons" width="240"> <img src="docs/find.png" alt="Find with a highlighted result and navigation arrows" width="240">
 
@@ -30,7 +30,7 @@ Choose one of these two setups.
 
 Google [restricts custom URI schemes](https://developers.google.com/identity/protocols/oauth2/native-app). Use this path only if your console offers the [advanced opt-in](https://developers.googleblog.com/en/improving-user-safety-in-oauth-flows-through-new-oauth-custom-uri-scheme-restrictions/) and accepts the redirect. Otherwise use the web client below.
 
-1. Create an Android OAuth client for package `io.github.manicx100.vanilladocs`. For the signed v0.1.2 APK the certificate SHA-1 is `29:84:EF:5E:27:9E:48:ED:32:B3:D2:5D:0D:3C:42:17:CE:9A:15:42`. If you sign your own build, use its certificate. Google may limit registration of the same package and certificate pair across projects.
+1. Create an Android OAuth client for package `io.github.manicx100.vanilladocs`. For the signed v0.1.3 APK the certificate SHA-1 is `29:84:EF:5E:27:9E:48:ED:32:B3:D2:5D:0D:3C:42:17:CE:9A:15:42`. If you sign your own build, use its certificate. Google may limit registration of the same package and certificate pair across projects.
 2. Enable the custom URI scheme in advanced settings. The return URI is `io.github.manicx100.vanilladocs:/oauth2redirect`.
 3. Tap **Set up sign-in**, paste the Android client ID ending in `.apps.googleusercontent.com`, and continue in your browser. Choose Vanilla Docs to handle the return link.
 
@@ -42,6 +42,12 @@ Google [restricts custom URI schemes](https://developers.google.com/identity/pro
 4. Enter `https://YOUR-HOST` in **Set up sign-in**, with no trailing slash. Complete consent in your browser and tap **Return to Vanilla Docs**.
 
 Only use a relay you control. It sees authorization codes and tokens, including refresh tokens. The client secret stays on the server. Documents go directly between the phone and Google. Both flows use a random state and PKCE. The app encrypts the refresh token with Android Keystore. **Account → Disconnect** removes the local sign-in. [Revoke Google access](https://myaccount.google.com/permissions) separately.
+
+## Recent documents
+
+After the first successful sync, Vanilla Docs shows up to 50 recent documents from an encrypted list on your phone. It refreshes the list in the background when you launch the app. Returning from the editor reuses recent results for up to a minute. Use **Refresh** to check for changes at any time.
+
+You can browse the saved list without a connection. Opening, editing cloud documents and searching Drive still require internet access. The list can be stale until a refresh succeeds. It contains document IDs, names, modification dates and trash permissions. Document bodies and search results are excluded. **Account → Disconnect** clears the saved list.
 
 ## Reading and editing
 
@@ -74,15 +80,16 @@ adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb shell am instrument -w io.github.manicx100.vanilladocs.debug.test/io.github.manicx100.vanilladocs.SmokeTest
 ```
 
-The test exercises Android Keystore, selection capture, creation, library navigation, text edits, formatting, cross-tab Find, saving, PDF rendering, missing titles, trash confirmation and cancellation with simulated Google responses. For a live acceptance check, use a test account, share two lines, verify the title and both body lines in Google's web editor, then edit and reopen on Android. Modify the document in the browser while the phone holds an older copy and verify that saving the stale content is rejected.
+The test exercises Android Keystore, selection capture, creation, library navigation, text edits, formatting, cross-tab Find, saving, cached startup during a delayed request, offline fallback, sign-out cleanup, PDF rendering, missing titles, trash confirmation and cancellation with simulated Google responses. For a live acceptance check, use a test account, share two lines, verify the title and both body lines in Google's web editor, then edit and reopen on Android. Modify the document in the browser while the phone holds an older copy and verify that saving the stale content is rejected.
 
 ## Performance
 
-The release has no runtime dependencies. It uses Android's native text and PDF rendering, one background thread for cloud operations, paged lists and batched edits. Consecutive typing is coalesced. The following measurements compare signed builds on a Pixel 5 AOSP API 34 x86_64 emulator.
+The release has no runtime dependencies. It uses Android's native text and PDF rendering, separate workers for list refreshes and foreground operations, paged lists and batched edits. Consecutive typing is coalesced.
 
-| Build | Median cold start | Idle PSS | APK |
-| --- | ---: | ---: | ---: |
-| v0.1.1 | 308 ms | 19,718 KiB | 34,864 bytes |
-| v0.1.2 | 300 ms | 19,779 KiB | 37,827 bytes |
+| Signed build | First frame | Recent list | PSS | APK |
+| --- | ---: | ---: | ---: | ---: |
+| v0.1.2 | 70 ms | ~1.7 s | 56,187 KiB | 37,827 bytes |
+| v0.1.3 with saved list | 72 ms | 82 ms | 54,621 KiB | 40,693 bytes |
+| v0.1.3 with saved list and ART speed compilation | 73 ms | 78 ms | 54,676 KiB | 40,693 bytes |
 
-Fifteen process starts per clean install with `adb shell am start -W -S` on the disconnected welcome screen. Idle PSS is the median of three `dumpsys meminfo` samples, one after every five launches. Emulator measurements vary and exclude network activity.
+Medians of five signed-in cold launches per configuration on one Android phone. First frame uses `adb shell am start -W -S`. The old list time is estimated from dismissal of the blocking loading dialog and includes network latency. The new time uses Android’s fully drawn report when populated rows are ready to draw. It measures local display while Drive refreshes separately. PSS was sampled with `dumpsys meminfo` about two seconds after launch. Device, network and compilation state affect these results.

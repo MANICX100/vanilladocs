@@ -19,8 +19,9 @@ class Cloud {
     private static final String DRIVE = "https://www.googleapis.com/drive/v3/files";
     private static final String KEY = "vanilla-docs";
     private final SharedPreferences prefs;
-    private String access;
+    private volatile String access;
     private long expires;
+    private volatile SecretKey cachedKey;
 
     Cloud(Context context) {
         prefs = context.getSharedPreferences("account", Context.MODE_PRIVATE);
@@ -36,23 +37,27 @@ class Cloud {
         return encode(data);
     }
 
-    private static SecretKey key() throws Exception {
+    private SecretKey key() throws Exception {
+        if (cachedKey != null) return cachedKey;
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
         ks.load(null);
-        if (ks.containsAlias(KEY)) return (SecretKey)ks.getKey(KEY, null);
+        if (ks.containsAlias(KEY)) return cachedKey = (SecretKey)ks.getKey(KEY, null);
         KeyGenerator gen = KeyGenerator.getInstance("AES", "AndroidKeyStore");
         gen.init(new KeyGenParameterSpec.Builder(KEY, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build());
-        return gen.generateKey();
+        return cachedKey = gen.generateKey();
     }
 
-    void store(String name, String data) throws Exception {
+    private String seal(String name, String data) throws Exception {
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.ENCRYPT_MODE, key());
         cipher.updateAAD(name.getBytes(UTF_8));
-        String sealed = encode(cipher.getIV()) + "." + encode(cipher.doFinal(data.getBytes(UTF_8)));
-        if (!prefs.edit().putString(name, sealed).commit()) throw new IOException("Could not save to device.");
+        return encode(cipher.getIV()) + "." + encode(cipher.doFinal(data.getBytes(UTF_8)));
+    }
+
+    void store(String name, String data) throws Exception {
+        if (!prefs.edit().putString(name, seal(name,data)).commit()) throw new IOException("Could not save to device.");
     }
 
     String read(String name) throws Exception {
@@ -69,9 +74,33 @@ class Cloud {
     boolean pending() { return prefs.contains("share"); }
     boolean connected() { return prefs.contains("refresh"); }
     String configuration() { return prefs.getString("config", ""); }
+
+    JSONArray recent() {
+        try {
+            String json = read("recent");
+            if (!json.isEmpty()) return new JSONArray(json);
+        } catch (Exception ignored) { /* A damaged cache must not block Drive. */ }
+        return new JSONArray();
+    }
+
+    // Called on the serial worker. Only publish if the same account is still active.
+    void remember(JSONArray files, String session) {
+        try {
+            String value = seal("recent",files.toString());
+            synchronized (prefs) {
+                if (session.equals(session())) prefs.edit().putString("recent",value).apply();
+            }
+        } catch (Exception ignored) { /* The server remains authoritative. */ }
+    }
+
+    String session() { return prefs.getString("session",""); }
+
     void disconnect() {
-        access = null;
-        prefs.edit().remove("refresh").remove("state").remove("verifier").remove("share").apply();
+        synchronized (prefs) {
+            access = null;
+            prefs.edit().remove("refresh").remove("state").remove("verifier").remove("share")
+                .remove("recent").putString("session",random()).apply();
+        }
     }
 
     private String relay() { return configuration().startsWith("https://") ? configuration() : ""; }
@@ -107,20 +136,30 @@ class Cloud {
         prefs.edit().remove("state").remove("verifier").apply();
         if (code == null) throw new IOException("Sign-in cancelled.");
         token("grant_type=authorization_code&code="+Uri.encode(code)+"&code_verifier="+verifier+
-            "&redirect_uri="+Uri.encode(prefs.getString("redirect","")), true);
+            "&redirect_uri="+Uri.encode(prefs.getString("redirect","")), true, session());
     }
 
-    private void token(String body, boolean first) throws Exception {
-        String url = relay().isEmpty() ? "https://oauth2.googleapis.com/token" : relay()+"/token";
-        JSONObject result = http(url, "POST", body+"&client_id="+prefs.getString("client",""), null);
-        if (first || result.has("refresh_token")) store("refresh", result.getString("refresh_token"));
-        access = result.getString("access_token");
-        expires = System.currentTimeMillis()+1000L*(result.optInt("expires_in",3600)-60);
+    private void token(String body, boolean first, String session) throws Exception {
+        String origin = relay(), client = prefs.getString("client","");
+        if (!session.equals(session())) throw new IOException("Account disconnected.");
+        String url = origin.isEmpty() ? "https://oauth2.googleapis.com/token" : origin+"/token";
+        JSONObject result = http(url, "POST", body+"&client_id="+client, null);
+        String refresh = first || result.has("refresh_token") ? seal("refresh",result.getString("refresh_token")) : null;
+        synchronized (prefs) {
+            if (!session.equals(session())) throw new IOException("Account disconnected.");
+            if (first) prefs.edit().remove("recent").putString("session",random()).putString("refresh",refresh).apply();
+            else if (refresh != null) prefs.edit().putString("refresh",refresh).apply();
+            access = result.getString("access_token");
+            expires = System.currentTimeMillis()+1000L*(result.optInt("expires_in",3600)-60);
+        }
     }
 
-    private String accessToken() throws Exception {
-        if (access == null || expires <= System.currentTimeMillis())
-            token("grant_type=refresh_token&refresh_token="+Uri.encode(read("refresh")), false);
+    private synchronized String accessToken() throws Exception {
+        if (access == null || expires <= System.currentTimeMillis()) {
+            String session = session(), refresh = read("refresh");
+            if (refresh.isEmpty()) throw new IOException("Account disconnected.");
+            token("grant_type=refresh_token&refresh_token="+Uri.encode(refresh), false, session);
+        }
         return access;
     }
 
@@ -129,10 +168,11 @@ class Cloud {
     }
 
     private JSONObject api(String url, String method, JSONObject data) throws Exception {
+        String bearer = accessToken();
         try {
-            return http(url,method,data == null ? null : data.toString(),accessToken());
+            return http(url,method,data == null ? null : data.toString(),bearer);
         } catch (IOException e) {
-            access = null;
+            if (bearer != null && bearer.equals(access) && !Thread.currentThread().isInterrupted()) access = null;
             throw e;
         }
     }
