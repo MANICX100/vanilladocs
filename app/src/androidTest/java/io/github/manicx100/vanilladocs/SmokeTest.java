@@ -24,7 +24,7 @@ public final class SmokeTest extends Instrumentation {
 
     private final class Fake extends Cloud {
         final CountDownLatch loading = new CountDownLatch(1), release = new CountDownLatch(1);
-        int requests;
+        int requests, opens;
         Fake() { super(activity); }
         @Override boolean connected() { return true; }
         @Override JSONObject list(String query, String page) throws Exception {
@@ -41,6 +41,8 @@ public final class SmokeTest extends Instrumentation {
             trashed++;
         }
         @Override Document open(String id, String name) throws Exception {
+            opens++;
+            Thread.sleep(250);
             return Document.parse(new JSONObject("""
                 {"revisionId":"v2","documentId":"doc","tabs":[
                 {"tabId":"t.0","documentTab":{"body":{"content":[
@@ -134,10 +136,10 @@ public final class SmokeTest extends Instrumentation {
             throw new AssertionError("Unexpected section or highlight");
     }
 
-    private ListView library() {
+    private GridView library() {
         LinearLayout screen = (LinearLayout)field("screen");
         for (int i=0;i<screen.getChildCount();i++)
-            if (screen.getChildAt(i) instanceof ListView list) return list;
+            if (screen.getChildAt(i) instanceof GridView list) return list;
         throw new AssertionError("Library missing");
     }
 
@@ -165,7 +167,7 @@ public final class SmokeTest extends Instrumentation {
         awaitRefresh();
         action(() -> {
             if (library().getCount()!=1) throw new AssertionError("Offline cache lost");
-            tap("Refresh");
+            control("Refresh");
         });
         awaitRefresh();
         action(() -> {
@@ -174,23 +176,61 @@ public final class SmokeTest extends Instrumentation {
             activity.getWindow().getDecorView().findViewsWithText(views,"Search by title",View.FIND_VIEWS_WITH_TEXT);
             views.get(0).performClick();
             ((EditText)activity.getCurrentFocus()).setText("Filtered");
-            tap("Search");
+            control("Search");
         });
         awaitRefresh();
         action(() -> {
             if (library().getCount()!=1) throw new AssertionError("Filtered results missing");
             ((EditText)activity.getCurrentFocus()).setText("");
-            tap("Search");
+            control("Search");
             if (library().getCount()!=2) throw new AssertionError("Search overwrote recent documents");
         });
         awaitRefresh();
         if (fake.recent().length()!=2) throw new AssertionError("First page not persisted");
     }
 
+    private void checkOpens(Fake fake) throws Exception {
+        float density = activity.getResources().getDisplayMetrics().density;
+        action(() -> {
+            GridView grid = library();
+            int columns = grid.getNumColumns();
+            if (grid.getTop() > 110*density || grid.getChildAt(0).getHeight() < 48*density-1)
+                throw new AssertionError("Library header or touch target");
+            if (grid.getWidth() >= 570*density && columns < 2 || grid.getWidth() < 540*density && columns != 1)
+                throw new AssertionError("Unexpected columns: "+columns);
+        });
+        StringBuilder metrics = new StringBuilder();
+        for (int i=0;i<7;i++) {
+            long start = SystemClock.elapsedRealtime();
+            action(() -> library().performItemClick(library().getChildAt(0),0,0));
+            metrics.append(SystemClock.elapsedRealtime()-start).append("ms ");
+            action(() -> {
+                Editor editor = (Editor)field("editor");
+                if (editor == null || editor.getHeight() < 48*density || fake.opens != 1)
+                    throw new AssertionError("Editor missing, too short or downloaded again");
+                tap("Back");
+            });
+            awaitRefresh();
+            metrics.append(new java.io.File("/proc/self/fd").list().length).append("fd ");
+        }
+        android.util.Log.i("VDbench",metrics+" pss="+Debug.getPss()+" alloc="+Debug.getRuntimeStat("art.gc.bytes-allocated"));
+        action(() -> control("Refresh"));
+        awaitRefresh();
+        action(() -> {
+            library().performItemClick(library().getChildAt(0),0,0);
+            if (field("opening")==null) throw new AssertionError("Refresh reused stale body");
+            tap("Back");
+        });
+        awaitRefresh();
+        action(() -> {
+            if (library().getCount()!=2 || field("editor")!=null) throw new AssertionError("Cancelled open");
+        });
+    }
+
     private void chooseTrash(boolean confirm) {
         action(() -> {
             ViewGroup row = (ViewGroup)library().getChildAt(0);
-            row.getChildAt(2).performClick();
+            row.getChildAt(1).performClick();
         });
         action(() -> {
             int which = confirm ? android.R.id.button1 : android.R.id.button2;
@@ -214,19 +254,23 @@ public final class SmokeTest extends Instrumentation {
             if (!sample.equals(fake.read("test"))) throw new AssertionError("Keystore");
             cloud.set(activity,fake);
             checkCache(fake);
+
+            checkOpens(fake);
             action(() -> callActivityOnNewIntent(activity,new Intent(Intent.ACTION_PROCESS_TEXT)
                 .putExtra(Intent.EXTRA_PROCESS_TEXT,sample).setType("text/plain")));
             if (saves!=1) throw new AssertionError("Automatic save");
             action(() -> tap("Back"));
             awaitRefresh();
             action(() -> {
-                ListView list = library();
+                GridView list = library();
                 list.performItemClick(list.getChildAt(0),0,0);
             });
             action(() -> {
                 Editor editor = (Editor)field("editor");
                 if (!"Reading list".contentEquals(((EditText)field("title")).getText())) throw new AssertionError("Missing Drive name");
                 editor.append("!");
+                if (((android.util.LruCache<?,?>)field("bodies")).size()!=0)
+                    throw new AssertionError("Edited document still cached");
                 editor.setSelection(0,5);
                 editor.toggle(0);
                 control("Find in document");
@@ -277,8 +321,8 @@ public final class SmokeTest extends Instrumentation {
             fake.remember(remaining,old);
             if (fake.recent().length()!=0) throw new AssertionError("Stale cache after disconnect");
             action(() -> {
-                ListView list = library();
-                if (list.getCount()!=1 || ((ViewGroup)list.getChildAt(0)).getChildAt(2).isShown())
+                GridView list = library();
+                if (list.getCount()!=1 || ((ViewGroup)list.getChildAt(0)).getChildAt(1).isShown())
                     throw new AssertionError("Shared document or permissions");
             });
             action(activity::finish);

@@ -27,13 +27,23 @@ public final class MainActivity extends Activity {
     private LinearLayout screen;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final ExecutorService lists = Executors.newSingleThreadExecutor();
-    private Future<?> refresh;
+    private Future<?> refresh, opening;
+    private record Cached(Document value, long expires) {}
+    private final android.util.LruCache<String,Cached> bodies = new android.util.LruCache<>(1024 * 1024) {
+        @Override protected int sizeOf(String id,Cached entry) {
+            // Charge for text, spans and section metadata, with a minimum of 1/4 of the budget.
+            int bytes = 0;
+            for (Document.Part part : entry.value.parts)
+                bytes += 256 + part.text.capacity()*2 + part.styles.size()*48;
+            return Math.max(256 * 1024,bytes);
+        }
+    };
     private int generation;
     private long updated;
     private boolean reported;
     private BaseAdapter adapter;
     private TextView listLabel, empty;
-    private ListView list;
+    private GridView list;
     private List<JSONObject> recent;
     private boolean busy, dirty;
     private Document doc;
@@ -79,6 +89,8 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         stopRefresh();
+        if (opening != null) opening.cancel(true);
+        bodies.evictAll();
         lists.shutdownNow();
         if (find != null) find.close();
         if (progress != null) progress.dismiss();
@@ -205,7 +217,7 @@ public final class MainActivity extends Activity {
         if (!reported && !files.isEmpty()) {
             reported = true;
             list.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
-                final ListView view = list;
+                final GridView view = list;
                 public boolean onPreDraw() {
                     view.getViewTreeObserver().removeOnPreDrawListener(this);
                     reportFullyDrawn();
@@ -225,24 +237,32 @@ public final class MainActivity extends Activity {
         io.execute(() -> {
             try {
                 T result = task.call();
-                runOnUiThread(() -> { if (ready()) done.accept(result); });
+                runOnUiThread(() -> {
+                    if (ready()) done.accept(result);
+                    else if (result instanceof File temp) temp.delete();
+                });
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     if (!ready()) return;
                     if (screen == null) welcome();
-                    String msg = e.getMessage();
-                    if (e instanceof java.net.UnknownHostException) msg = "Check your internet connection and try again.";
-                    new AlertDialog.Builder(this).setTitle("Couldn’t finish").setMessage(msg == null ?
-                        "Please try again." : msg).setPositiveButton("OK",null).show();
+                    showError(e);
                 });
             }
         });
+    }
+
+    private void showError(Exception e) {
+        String msg = e.getMessage();
+        if (e instanceof java.net.UnknownHostException) msg = "Check your internet connection and try again.";
+        new AlertDialog.Builder(this).setTitle("Couldn’t finish").setMessage(msg == null ?
+            "Please try again." : msg).setPositiveButton("OK",null).show();
     }
 
     private boolean ready() {
         busy = false;
         if (isDestroyed() || isFinishing()) return false;
         progress.dismiss();
+        progress = null;
         return true;
     }
 
@@ -303,44 +323,86 @@ public final class MainActivity extends Activity {
     private void library() {
         reset();
         restoreRecent();
-        screen.addView(line(heading("Documents",30),button("Account",MINT,this::account)));
-        gap(screen,12);
+        screen.setPadding(dp(8),dp(4),dp(8),0);
+        LinearLayout bar = line();
+        screen.addView(bar,FULL,AUTO);
         LinearLayout search = line();
-        screen.addView(search,FULL,dp(48));
+        bar.addView(search,new LinearLayout.LayoutParams(0,AUTO,1));
+        search.setMinimumHeight(dp(48));
+        bar.addView(icon(R.drawable.refresh,"Refresh",() -> fetch(false)),dp(48),dp(48));
+        bar.addView(icon(R.drawable.account,"Account",this::account),dp(48),dp(48));
+        Button create = button("＋",GREEN,() -> { doc = Document.draft(""); edit(false); });
+        create.setContentDescription("New document");
+        create.setPadding(0,0,0,0);
+        create.setTextSize(24);
+        bar.addView(create,dp(48),dp(48));
         if (query.isEmpty()) {
             TextView prompt = text("Search by title",17,MUTED);
             box(prompt,WHITE,0);
-            prompt.setPadding(dp(14),0,dp(14),0);
+            prompt.setPadding(dp(10),0,dp(4),0);
+            prompt.setSingleLine();
+            prompt.setEllipsize(TextUtils.TruncateAt.END);
             prompt.setGravity(Gravity.CENTER_VERTICAL);
             prompt.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.find,0,0,0);
             prompt.setCompoundDrawablePadding(dp(12));
             prompt.setFocusable(true);
             prompt.setOnClickListener(v -> searchField(search,true));
-            search.addView(prompt,FULL,FULL);
+            search.addView(prompt,FULL,dp(48));
         } else searchField(search,false);
-        gap(screen,10);
-        listLabel = text(query.isEmpty() ? "Recently edited" : "Search results",15,MUTED);
-        screen.addView(line(listLabel,
-            button("Refresh",PAPER,() -> fetch(false))));
-        list = new ListView(this);
-        list.setDivider(new ColorDrawable(PAPER));
-        list.setDividerHeight(dp(6));
+        listLabel = text(query.isEmpty() ? "Recently edited" : "Search results",13,MUTED);
+        listLabel.setPadding(dp(6),dp(3),0,dp(3));
+        screen.addView(listLabel);
+        list = new GridView(this);
+        list.setNumColumns(GridView.AUTO_FIT);
+        list.setColumnWidth(dp(280));
+        list.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
+        list.setHorizontalSpacing(dp(8));
+        list.setVerticalSpacing(dp(2));
         adapter = new BaseAdapter() {
             public int getCount() { return files.size() + (page.isEmpty()?0:1); }
             public Object getItem(int i) { return i < files.size() ? files.get(i) : null; }
             public long getItemId(int i) { return i; }
             public View getView(int i,View reuse,ViewGroup parent) {
-                if (i == files.size()) return text("Load more…",17,GREEN);
+                if (i == files.size()) {
+                    TextView more = text("Load more…",16,GREEN);
+                    more.setGravity(Gravity.CENTER);
+                    more.setMinHeight(dp(48));
+                    return more;
+                }
                 LinearLayout row = reuse instanceof LinearLayout ? (LinearLayout)reuse : null;
                 if (row == null) {
-                    TextView name = strong("",17);
-                    name.setMaxLines(2);
+                    TextView name = strong("",16);
+                    name.setSingleLine();
+                    name.setPadding(0,0,0,0);
                     name.setEllipsize(TextUtils.TruncateAt.END);
-                    TextView date = text("",13,MUTED);
-                    row = line(name,date);
+                    TextView date = text("",12,MUTED);
+                    date.setPadding(dp(6),0,dp(8),0);
+                    date.setSingleLine();
+                    LinearLayout details = new LinearLayout(MainActivity.this) {
+                        @Override protected void onMeasure(int width,int height) {
+                            boolean stack = MeasureSpec.getSize(width) < dp(260)
+                                || getResources().getConfiguration().fontScale > 1.15f;
+                            int orientation = stack ? VERTICAL : HORIZONTAL;
+                            if (getOrientation() != orientation) {
+                                setOrientation(orientation);
+                                LayoutParams params = (LayoutParams)name.getLayoutParams();
+                                params.width = stack ? FULL : 0;
+                                params.weight = stack ? 0 : 1;
+                                date.setPadding(stack ? 0 : dp(6),0,dp(8),0);
+                            }
+                            super.onMeasure(width,height);
+                        }
+                    };
+                    details.setGravity(Gravity.CENTER_VERTICAL);
+                    details.addView(name,new LinearLayout.LayoutParams(0,AUTO,1));
+                    details.addView(date,AUTO,AUTO);
+                    row = line();
+                    row.addView(details,new LinearLayout.LayoutParams(0,AUTO,1));
                     box(row,WHITE,0);
-                    row.setPadding(dp(12),dp(4),dp(4),dp(4));
+                    row.setMinimumHeight(dp(48));
+                    row.setPadding(dp(12),0,0,0);
                     ImageButton trash = new ImageButton(MainActivity.this);
+                    trash.setBackgroundResource(android.R.drawable.list_selector_background);
                     trash.setImageResource(R.drawable.trash);
                     trash.setFocusable(false);
                     trash.setOnClickListener(v -> confirmTrash((JSONObject)v.getTag()));
@@ -348,10 +410,11 @@ public final class MainActivity extends Activity {
                 }
                 JSONObject file = files.get(i);
                 String name = fileName(file);
-                ((TextView)row.getChildAt(0)).setText(name);
+                LinearLayout details = (LinearLayout)row.getChildAt(0);
+                ((TextView)details.getChildAt(0)).setText(name);
                 String date = file.optString("modifiedTime");
-                ((TextView)row.getChildAt(1)).setText(date.substring(0,Math.min(10,date.length())));
-                View trash = row.getChildAt(2);
+                ((TextView)details.getChildAt(1)).setText(date.substring(0,Math.min(10,date.length())));
+                View trash = row.getChildAt(1);
                 trash.setVisibility(canTrash(file) ? View.VISIBLE : View.GONE);
                 trash.setTag(file);
                 trash.setContentDescription("Delete " + name);
@@ -367,8 +430,16 @@ public final class MainActivity extends Activity {
         empty = text("No documents here yet",17,MUTED);
         screen.addView(empty,weight());
         list.setEmptyView(empty);
-        gap(screen,12);
-        screen.addView(button("＋  New document",GREEN,() -> { doc = Document.draft(""); edit(false); }),FULL,dp(54));
+    }
+
+    private ImageButton icon(int image,String label,Runnable click) {
+        ImageButton b = new ImageButton(this);
+        b.setImageResource(image);
+        b.setBackgroundResource(android.R.drawable.list_selector_background);
+        b.setContentDescription(label);
+        if (Build.VERSION.SDK_INT >= 26) b.setTooltipText(label);
+        b.setOnClickListener(v -> { if (!busy) click.run(); });
+        return b;
     }
 
     private void searchField(LinearLayout row,boolean focus) {
@@ -380,8 +451,8 @@ public final class MainActivity extends Activity {
             if (e == null || e.getAction() == KeyEvent.ACTION_DOWN) search(input);
             return true;
         });
-        row.addView(input,new LinearLayout.LayoutParams(0,FULL,1));
-        row.addView(button("Search",WHITE,() -> search(input)));
+        row.addView(input,new LinearLayout.LayoutParams(0,AUTO,1));
+        row.addView(icon(R.drawable.find,"Search",() -> search(input)),dp(48),dp(48));
         if (focus) {
             input.requestFocus();
             ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(input,0);
@@ -411,6 +482,7 @@ public final class MainActivity extends Activity {
 
     private void fetch(boolean more) {
         stopRefresh();
+        if (!more) bodies.evictAll();
         int request = generation;
         String term = query, token = more ? page : "";
         listLabel.setText(more ? "Loading more…" : files.isEmpty() ? "Updating…" : "Saved list · Updating…");
@@ -457,6 +529,7 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("Google Drive").setMessage("Disconnect to remove sign-in data from this phone. You can revoke access in your Google account.")
             .setPositiveButton("Disconnect",(d,w) -> {
                 stopRefresh();
+                bodies.evictAll();
                 cloud.disconnect();
                 recent = null;
                 files.clear();
@@ -472,7 +545,48 @@ public final class MainActivity extends Activity {
     }
 
     private void open(JSONObject file) {
-        run("Opening…",() -> cloud.open(file.getString("id"),fileName(file)),value -> {doc=value; edit(false);});
+        if (busy) return;
+        String id = file.optString("id"), name = fileName(file);
+        Cached cached = bodies.get(id);
+        if (cached != null && SystemClock.elapsedRealtime() < cached.expires) {
+            doc = cached.value;
+            edit(false);
+            return;
+        }
+        bodies.remove(id);
+        reset();
+        int request = generation;
+        busy = true;
+        Button cancel = button("‹  Back",PAPER,this::back);
+        cancel.setOnClickListener(v -> back());
+        TextView label = strong(name,18);
+        label.setSingleLine();
+        label.setEllipsize(TextUtils.TruncateAt.END);
+        screen.addView(line(cancel,label));
+        ProgressBar loading = new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+        loading.setIndeterminate(true);
+        screen.addView(loading,FULL,AUTO);
+        opening = io.submit(() -> {
+            try {
+                Document loaded = cloud.open(id,name);
+                runOnUiThread(() -> {
+                    if (request != generation || isFinishing()) return;
+                    opening = null;
+                    busy = false;
+                    doc = loaded;
+                    bodies.put(id,new Cached(doc,SystemClock.elapsedRealtime()+60000));
+                    edit(false);
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    if (request != generation || isFinishing()) return;
+                    opening = null;
+                    busy = false;
+                    home();
+                    showError(error);
+                });
+            }
+        });
     }
 
     private static boolean remove(List<JSONObject> rows,String id) {
@@ -497,6 +611,7 @@ public final class MainActivity extends Activity {
                     cloud.trash(file.getString("id"));
                     return file.getString("id");
                 },id -> {
+                    bodies.remove(id);
                     remove(files,id);
                     if (recent != null && remove(recent,id)) remember();
                     adapter.notifyDataSetChanged();
@@ -517,7 +632,11 @@ public final class MainActivity extends Activity {
         layout.setEnabled(!demo);
         layout.setVisibility(doc.id == null ? View.GONE : View.VISIBLE);
         bar.addView(layout,2);
-        screen.addView(bar);
+        status.setSingleLine();
+        status.setEllipsize(TextUtils.TruncateAt.END);
+        for (int i=0;i<bar.getChildCount();i++)
+            if (bar.getChildAt(i) instanceof Button b) b.setPadding(dp(8),0,dp(8),0);
+        screen.addView(scrollActions(bar));
         title = field("Untitled document",24);
         title.setTypeface(Typeface.SERIF,Typeface.BOLD);
         title.setText(doc.title);
@@ -534,14 +653,11 @@ public final class MainActivity extends Activity {
             screen.addView(button("Open in browser",MINT,this::web));
             return;
         }
-        ImageButton search = new ImageButton(this);
-        search.setImageResource(R.drawable.find);
-        search.setContentDescription("Find in document");
-        search.setBackgroundResource(android.R.drawable.list_selector_background);
-        search.setOnClickListener(v -> startFind());
+        ImageButton search = icon(R.drawable.find,"Find in document",this::startFind);
         LinearLayout titleRow = line(title);
         titleRow.addView(search,dp(48),dp(48));
-        screen.addView(titleRow,FULL,dp(60));
+        titleRow.setMinimumHeight(dp(48));
+        screen.addView(titleRow,FULL,AUTO);
         editor = new Editor(this,this::changed);
         editor.setTextSize(18);
         editor.setTextColor(INK);
@@ -584,11 +700,14 @@ public final class MainActivity extends Activity {
                     default -> new StrikethroughSpan();
                 },0,1,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 b.setText(label);
+                b.setPadding(0,0,0,0);
                 b.setTextSize(19);
                 b.setContentDescription(Document.FORMATS[i]);
                 tools.addView(b,new LinearLayout.LayoutParams(0,dp(48),1));
             }
-            tools.addView(button(demo ? "Done" : "Save",GREEN,demo ? this::back : this::save),dp(88),dp(48));
+            Button save = button(demo ? "Done" : "Save",GREEN,demo ? this::back : this::save);
+            save.setPadding(dp(10),0,dp(10),0);
+            tools.addView(save,AUTO,dp(48));
             screen.addView(tools);
         } else screen.addView(button("Open in browser",MINT,this::web));
     }
@@ -647,7 +766,9 @@ public final class MainActivity extends Activity {
                 public void afterTextChanged(Editable text) {}
             });
             counter.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-            row.addView(counter);
+            counter.setMaxLines(2);
+            counter.setEllipsize(TextUtils.TruncateAt.END);
+            row.addView(counter,new LinearLayout.LayoutParams(0,AUTO,0.72f));
             for (Button b : new Button[]{previous,next,control("×","Close find",this::close)})
                 row.addView(b,dp(48),dp(48));
             previous.setEnabled(false);
@@ -713,7 +834,10 @@ public final class MainActivity extends Activity {
     }
 
     private void changed() {
-        if (!dirty) status.setText("Unsaved");
+        if (dirty) return;
+        // Edits mutate the cached model. Never reuse it after a save or discard.
+        if (doc.id != null) bodies.remove(doc.id);
+        status.setText("Unsaved");
         dirty = true;
     }
 
@@ -754,7 +878,7 @@ public final class MainActivity extends Activity {
 
     private void layout() {
         if (dirty) { toast("Save changes first to see the latest layout."); return; }
-        File file = new File(getCacheDir(),"layout.pdf");
+        File file = new File(getCacheDir(),"layout-"+UUID.randomUUID()+".pdf");
         run("Loading layout…",() -> {
             try (FileOutputStream out = new FileOutputStream(file)) {
                 cloud.export(doc.id,out);
@@ -794,8 +918,8 @@ public final class MainActivity extends Activity {
                 }
             }
             Pages pages = new Pages();
-            panel.addView(line(button("Previous",PAPER,() -> pages.go(pages.current-1)),number,
-                button("Next",PAPER,() -> pages.go(pages.current+1)),button("Close",MINT,preview::dismiss)));
+            panel.addView(scrollActions(line(button("Previous",PAPER,() -> pages.go(pages.current-1)),number,
+                button("Next",PAPER,() -> pages.go(pages.current+1)),button("Close",MINT,preview::dismiss))));
             preview.setContentView(panel);
             preview.setOnDismissListener(dialog -> {
                 image.setImageDrawable(null);
@@ -824,6 +948,13 @@ public final class MainActivity extends Activity {
     @android.annotation.SuppressLint("GestureBackNavigation") // API 33+ registers onBackInvoked above
     @Override public void onBackPressed() { back(); }
     private void back() {
+        if (opening != null) {
+            opening.cancel(true);
+            opening = null;
+            busy = false;
+            home();
+            return;
+        }
         if (busy) return;
         if (find != null) { find.close(); return; }
         if (dirty) discard(this::home);
@@ -846,9 +977,35 @@ public final class MainActivity extends Activity {
             ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(root.getWindowToken(),0);
         root.removeAllViews();
         screen = column();
-        screen.setPadding(dp(18),dp(16),dp(18),dp(14));
-        root.addView(screen,FULL,FULL);
+        if (doc == null) {
+            screen.setPadding(dp(16),dp(12),dp(16),dp(12));
+            root.addView(screen,FULL,FULL);
+            return;
+        }
+        // Keep the editor bounded even when a landscape keyboard leaves very little height.
+        LinearLayout content = screen;
+        ScrollView viewport = new ScrollView(this) {
+            @Override protected void onMeasure(int width,int height) {
+                int w = Math.min(dp(900),MeasureSpec.getSize(width));
+                int minimum = find == null ? dp(300) : dp(156);
+                content.getLayoutParams().height = Math.max(minimum,MeasureSpec.getSize(height));
+                super.onMeasure(MeasureSpec.makeMeasureSpec(w,MeasureSpec.EXACTLY),height);
+            }
+        };
+        screen.setPadding(dp(8),dp(4),dp(8),dp(4));
+        // ScrollView measures its direct child with unspecified height.
+        FrameLayout page = new FrameLayout(this);
+        page.addView(content,FULL,FULL);
+        viewport.addView(page,FULL,AUTO);
+        root.addView(viewport,new FrameLayout.LayoutParams(FULL,FULL,Gravity.CENTER_HORIZONTAL));
     }
+    private HorizontalScrollView scrollActions(LinearLayout actions) {
+        HorizontalScrollView scroll = new HorizontalScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.addView(actions);
+        return scroll;
+    }
+
     private int dp(int n) { return Math.round(n*getResources().getDisplayMetrics().density); }
     private void toast(String text) { Toast.makeText(this,text,Toast.LENGTH_LONG).show(); }
     private void gap(LinearLayout layout,int size) { layout.addView(new Space(this),1,dp(size)); }
