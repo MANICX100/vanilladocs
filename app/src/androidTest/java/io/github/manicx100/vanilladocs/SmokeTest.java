@@ -20,7 +20,12 @@ public final class SmokeTest extends Instrumentation {
     private volatile int trashed;
     private final String sample = "Reading list\nFirst item 🙂";
 
-    @Override public void onCreate(Bundle args) { super.onCreate(args); start(); }
+    private boolean dark;
+    @Override public void onCreate(Bundle args) {
+        super.onCreate(args);
+        dark = args != null && "true".equals(args.getString("dark"));
+        start();
+    }
 
     private final class Fake extends Cloud {
         final CountDownLatch loading = new CountDownLatch(1), release = new CountDownLatch(1);
@@ -40,7 +45,15 @@ public final class SmokeTest extends Instrumentation {
             if (!"doc".equals(id)) throw new AssertionError("Wrong document");
             trashed++;
         }
-        @Override Document open(String id, String name) throws Exception {
+        @Override Document open(String id, String name, boolean images) throws Exception {
+            if (images) return Document.parse(new JSONObject("""
+                {"documentId":"doc","revisionId":"v2","tabs":[{"tabId":"t","documentTab":{
+                  "inlineObjects":{"i":{"inlineObjectProperties":{"embeddedObject":{
+                    "imageProperties":{"contentUri":"https://example.org/i"}}}}},
+                  "body":{"content":[{"paragraph":{"elements":[
+                    {"startIndex":1,"inlineObjectElement":{"inlineObjectId":"i"}},
+                    {"startIndex":2,"textRun":{"content":"Text"}}]}}]}}}]}
+                """),name,true);
             opens++;
             Thread.sleep(250);
             return Document.parse(new JSONObject("""
@@ -50,6 +63,13 @@ public final class SmokeTest extends Instrumentation {
                 {"tabId":"t.1","documentTab":{"body":{"content":[
                 {"paragraph":{"elements":[{"startIndex":1,"textRun":{"content":"Another ITEM!\\n"}}]}}]}}}]}
                 """),name);
+        }
+        @Override android.graphics.Bitmap image(java.io.File cache,String uri) throws java.io.IOException {
+            if (!uri.equals("https://example.org/i")) throw new AssertionError("Wrong image");
+            java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+            android.graphics.Bitmap sample = android.graphics.Bitmap.createBitmap(4096,32,android.graphics.Bitmap.Config.ARGB_8888);
+            sample.compress(android.graphics.Bitmap.CompressFormat.PNG,100,bytes);
+            return Pictures.decode(cache,new java.io.ByteArrayInputStream(bytes.toByteArray()));
         }
         @Override void save(Document d, String title) throws Exception {
             Cloud.save(d,title,(url,method,params) -> {
@@ -206,6 +226,8 @@ public final class SmokeTest extends Instrumentation {
             metrics.append(SystemClock.elapsedRealtime()-start).append("ms ");
             action(() -> {
                 Editor editor = (Editor)field("editor");
+                if (editor != null && editor.getCurrentTextColor() != (dark ? 0xffffffff : 0xff173b34))
+                    throw new AssertionError("Incorrect editor text colour");
                 if (editor == null || editor.getHeight() < 48*density || fake.opens != 1)
                     throw new AssertionError("Editor missing, too short or downloaded again");
                 tap("Back");
@@ -227,6 +249,67 @@ public final class SmokeTest extends Instrumentation {
         });
     }
 
+    private void toggleImages() {
+        action(() -> control("Account"));
+        action(() -> {
+            for (View root : android.view.inspector.WindowInspector.getGlobalWindowViews()) {
+                Button settings = root.findViewById(android.R.id.button3);
+                if (settings != null && settings.performClick()) return;
+            }
+            throw new AssertionError("Missing settings");
+        });
+        action(() -> {
+            for (View root : android.view.inspector.WindowInspector.getGlobalWindowViews()) {
+                Button apply = root.findViewById(android.R.id.button1);
+                if (apply == null) continue;
+                java.util.ArrayList<View> views = new java.util.ArrayList<>();
+                root.findViewsWithText(views,"Show images",View.FIND_VIEWS_WITH_TEXT);
+                View row = views.get(0);
+                ((ListView)row.getParent()).performItemClick(row,1,1);
+                apply.performClick();
+                return;
+            }
+            throw new AssertionError("Missing image setting");
+        });
+    }
+
+    private void checkImages() throws Exception {
+        if ((boolean)field("images")) throw new AssertionError("Images enabled by default");
+        java.io.File cache = activity.getCacheDir();
+        int before = new java.io.File("/proc/self/fd").list().length;
+        for (int i=0;i<20;i++) {
+            try {
+                Pictures.decode(cache,new java.io.ByteArrayInputStream(new byte[]{1,2,3}));
+                throw new AssertionError("Invalid image accepted");
+            } catch (java.io.IOException expected) { }
+        }
+        if (cache.list((dir,name) -> name.startsWith("image-")).length != 0)
+            throw new AssertionError("Image left in cache");
+        android.util.Log.i("VDimages","Failed decodes fd "+before+" to "+new java.io.File("/proc/self/fd").list().length);
+        toggleImages();
+        action(() -> library().performItemClick(library().getChildAt(0),0,0));
+        AtomicReference<View> child = new AtomicReference<>();
+        for (int n=0;n<100;n++) {
+            runOnMainSync(() -> child.set(((FrameLayout)field("picture")).getChildAt(0)));
+            if (child.get() instanceof ImageView) break;
+            SystemClock.sleep(20);
+        }
+        action(() -> {
+            ImageView image = (ImageView)((FrameLayout)field("picture")).getChildAt(0);
+            if (((android.graphics.drawable.BitmapDrawable)image.getDrawable()).getBitmap().getWidth()!=2048)
+                throw new AssertionError("Wrong image size");
+            control("Find in document");
+        });
+        search("Text","1 / 1");
+        action(() -> {
+            checkHit("Text",0);
+            control("Close find");
+            if (!((Editor)field("editor")).isShown() || (boolean)field("dirty")) throw new AssertionError("Image navigation");
+            tap("Back");
+        });
+        toggleImages();
+    }
+
     private void chooseTrash(boolean confirm) {
         action(() -> {
             ViewGroup row = (ViewGroup)library().getChildAt(0);
@@ -245,6 +328,7 @@ public final class SmokeTest extends Instrumentation {
     @Override public void onStart() {
         Bundle report = new Bundle();
         try {
+            getTargetContext().getSharedPreferences("display",0).edit().clear().putBoolean("dark",dark).apply();
             activity = (MainActivity)startActivitySync(new Intent(getTargetContext(),MainActivity.class)
                 .setAction(Intent.ACTION_MAIN).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             Field cloud = MainActivity.class.getDeclaredField("cloud");
@@ -256,6 +340,7 @@ public final class SmokeTest extends Instrumentation {
             checkCache(fake);
 
             checkOpens(fake);
+            checkImages();
             action(() -> callActivityOnNewIntent(activity,new Intent(Intent.ACTION_PROCESS_TEXT)
                 .putExtra(Intent.EXTRA_PROCESS_TEXT,sample).setType("text/plain")));
             if (saves!=1) throw new AssertionError("Automatic save");

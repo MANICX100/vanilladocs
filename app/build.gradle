@@ -10,8 +10,8 @@ android {
         testInstrumentationRunner "io.github.manicx100.vanilladocs.SmokeTest"
         minSdk 23
         targetSdk 36
-        versionCode 5
-        versionName '0.1.4'
+        versionCode 6
+        versionName '0.1.5'
     }
     signingConfigs {
         if (System.getenv('VANILLA_STORE')) {

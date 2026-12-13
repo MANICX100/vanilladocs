@@ -8,7 +8,7 @@
 
 An independent Android client for Google Docs. Built with Android platform views, Android Keystore and HTTPS. No Google Play Services, microG, bundled Google SDK, analytics or advertising. Google hosts the documents and handles account sign-in.
 
-**Early preview.** [Download the signed APK](https://github.com/MANICX100/vanilladocs/releases/download/v0.1.4/Vanilla-Docs-0.1.4.apk) and open it on Android 6 or newer. Allow installation from your download app if asked. Try the editor on the welcome screen to explore without signing in. Cloud operations require a browser, internet access, a Google account and [your own OAuth configuration](#sign-in). No shared OAuth client is bundled. An in-place upgrade preserves your existing sign-in.
+**Early preview.** [Download the signed APK](https://github.com/MANICX100/vanilladocs/releases/download/v0.1.5/Vanilla-Docs-0.1.5.apk) and open it on Android 6 or newer. Allow installation from your download app if asked. Try the editor on the welcome screen to explore without signing in. Cloud operations require a browser, internet access, a Google account and [your own OAuth configuration](#sign-in). No shared OAuth client is bundled. An in-place upgrade preserves your existing sign-in.
 
 <img src="docs/welcome.png" alt="Vanilla Docs welcome screen" width="240"> <img src="docs/editor.png" alt="Editor with a title, document body and four formatting buttons" width="240"> <img src="docs/find.png" alt="Find with a highlighted result and navigation arrows" width="240">
 
@@ -30,7 +30,7 @@ Choose one of these two setups.
 
 Google [restricts custom URI schemes](https://developers.google.com/identity/protocols/oauth2/native-app). Use this path only if your console offers the [advanced opt-in](https://developers.googleblog.com/en/improving-user-safety-in-oauth-flows-through-new-oauth-custom-uri-scheme-restrictions/) and accepts the redirect. Otherwise use the web client below.
 
-1. Create an Android OAuth client for package `io.github.manicx100.vanilladocs`. For the signed v0.1.4 APK the certificate SHA-1 is `29:84:EF:5E:27:9E:48:ED:32:B3:D2:5D:0D:3C:42:17:CE:9A:15:42`. If you sign your own build, use its certificate. Google may limit registration of the same package and certificate pair across projects.
+1. Create an Android OAuth client for package `io.github.manicx100.vanilladocs`. For the signed v0.1.5 APK the certificate SHA-1 is `29:84:EF:5E:27:9E:48:ED:32:B3:D2:5D:0D:3C:42:17:CE:9A:15:42`. If you sign your own build, use its certificate. Google may limit registration of the same package and certificate pair across projects.
 2. Enable the custom URI scheme in advanced settings. The return URI is `io.github.manicx100.vanilladocs:/oauth2redirect`.
 3. Tap **Set up sign-in**, paste the Android client ID ending in `.apps.googleusercontent.com`, and continue in your browser. Choose Vanilla Docs to handle the return link.
 
@@ -52,6 +52,13 @@ After the first successful sync, Vanilla Docs shows up to 50 recent documents fr
 You can browse the saved list without a connection. First opens, saving and Drive searches require internet access. The list can be stale until a refresh succeeds. It contains document IDs, names, modification dates and trash permissions. Document bodies and search results are excluded from the saved list.
 
 Up to four recently opened documents can reopen from memory for one minute after download. Large documents may not fit. A cached copy can miss changes made elsewhere. Tap **Refresh** before opening to fetch a fresh copy. Editing or trashing evicts the document. **Account → Disconnect** clears both caches. You can go back while a download is pending.
+
+## Display settings
+
+Open **Settings** on the welcome screen or **Account → Settings** in the library. Tap **Apply** to save your choices on this device.
+
+- **Dark theme (OLED)** uses a black reading surface, white text and mint controls. Leave it off for the original light colours. Images and PDF pages retain their original colours.
+- **Show images** is off by default. Enable it to include inline and floating images in the section chooser. The app downloads only the selected image in the background. It limits downloads to 16 MiB per image and scales large images down to a maximum of 2,048 pixels per side. Use **Layout** for the original page arrangement.
 
 ## Reading and editing
 
@@ -75,7 +82,7 @@ bun test relay
 
 The debug package has a `.debug` suffix. For a signed release set `VANILLA_STORE` to the absolute keystore path and `VANILLA_PASSWORD` to the store and key password. Use key alias `vanilla`. Run `./gradlew assembleRelease`. Keep the signing key and password outside the repository.
 
-On a fresh AOSP emulator, run the simulated account test with the following commands.
+On a fresh debug installation, run the simulated account test with the following commands.
 
 ```sh
 ./gradlew assembleDebug assembleDebugAndroidTest
@@ -84,7 +91,7 @@ adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb shell am instrument -w io.github.manicx100.vanilladocs.debug.test/io.github.manicx100.vanilladocs.SmokeTest
 ```
 
-The test exercises Android Keystore, selection capture, creation, library navigation, text edits, formatting, cross-tab Find, saving, responsive column counts, repeated opens, cancellation, cached startup during a delayed request, offline fallback, sign-out cleanup, PDF rendering, missing titles, trash confirmation and cancellation with simulated Google responses. For a live acceptance check, use a test account, share two lines, verify the title and both body lines in Google's web editor, then edit and reopen on Android. Modify the document in the browser while the phone holds an older copy and verify that saving the stale content is rejected.
+Add `-e dark true` after `instrument -w` to run in the OLED theme. The test exercises image settings, decoding, malformed images, Android Keystore, selection capture, creation, library navigation, text edits, formatting, cross-tab Find, saving, responsive column counts, repeated opens, cancellation, cached startup during a delayed request, offline fallback, sign-out cleanup, PDF rendering, missing titles, trash confirmation and cancellation with simulated Google responses. For a live acceptance check, use a test account, share two lines, verify the title and both body lines in Google's web editor, then edit and reopen on Android. Modify the document in the browser while the phone holds an older copy and verify that saving the stale content is rejected.
 
 ## Performance
 
@@ -108,3 +115,16 @@ Measured on the API 34 x86_64 emulator at 1080 × 2340 and 440 dpi. Both debug b
 | v0.1.4 | 330 ms | 37 ms | 26.4 | 41,555 KiB | 6.93 MB | 44,242 bytes |
 
 Times include the test harness waiting for the UI to idle. Medians cover three first opens and 18 reopens per build. Throughput excludes time spent returning to the library. PSS and cumulative ART allocations were sampled after seven opens per run. Final descriptor counts settled at 121 in all three runs. These measurements exclude live Google latency, peak memory, large documents and physical hinge behavior.
+
+### OLED and image checks
+
+On one API 37 phone, the same debug benchmark with the light theme and image loading off gave the following results. Each build ran three times with six cached reopens per run. Times include a simulated 250 ms download for the first open. PSS and cumulative ART allocations include the test harness.
+
+| Build | Median first open | Median reopen | Reopens/s | Median PSS | Median ART allocated | Signed APK |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| v0.1.4 | 285 ms | 16.5 ms | 60.6 | 86,411 KiB | 41.13 MB | 44,242 bytes |
+| v0.1.5 | 285 ms | 16.5 ms | 60.6 | 86,561 KiB | 41.29 MB | 47,531 bytes |
+
+The new test also initializes display preferences. PSS ranges overlapped and cumulative allocations increased by about 0.4%. The signed APK grew by 3,289 bytes. Final descriptor counts were 205–207 before and 207–208 after. Across three light runs and one OLED run, 20 failed decodes per run left descriptor counts unchanged and no image files behind. The tests also decoded a 4,096-pixel-wide PNG and navigated from the image to a text match. These checks exclude live image transfers, peak RAM and long-running heap retention.
+
+Image previews use the [Docs image content URI](https://developers.google.com/workspace/docs/api/reference/rest/v1/documents#ImageProperties) and Android’s [sampled bitmap decoder](https://developer.android.com/reference/android/graphics/BitmapFactory.Options#inSampleSize). Reading dimensions before decoding limits the size of the bitmap in memory. This works on Android 6 without adding an image library or a separate C++ build for the [Android 11 NDK decoder](https://developer.android.com/ndk/guides/image-decoder).

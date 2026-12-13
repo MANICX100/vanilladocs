@@ -232,8 +232,12 @@ class Cloud {
             (page.isEmpty() ? "" : "&pageToken="+Uri.encode(page)), "GET", null);
     }
 
-    Document open(String id, String name) throws Exception {
-        return Document.parse(api(DOCS+"/"+Uri.encode(id)+"?includeTabsContent=true","GET",null),name);
+    Document open(String id, String name, boolean images) throws Exception {
+        return Document.parse(api(DOCS+"/"+Uri.encode(id)+"?includeTabsContent=true","GET",null),name,images);
+    }
+
+    android.graphics.Bitmap image(File cache, String uri) throws IOException {
+        return Pictures.read(cache,uri);
     }
 
     void trash(String id) throws Exception {
