@@ -35,18 +35,14 @@ final class Document {
     }
 
     static Document parse(JSONObject json, String driveName) throws JSONException {
-        return parse(json,driveName,false);
-    }
-
-    static Document parse(JSONObject json, String driveName, boolean images) throws JSONException {
         Document d = new Document();
         d.id = json.getString("documentId");
         d.title = name(json,"title",driveName);
         d.revision = json.optString("revisionId", "");
         JSONArray tabs = json.optJSONArray("tabs");
         if (tabs == null || tabs.length() == 0)
-            d.read(json.getJSONObject("body"),"Body",null,null,images ? json : null);
-        else d.tabs(tabs, "", images);
+            d.read(json.getJSONObject("body"),"Body",null,null);
+        else d.tabs(tabs, "");
         for (Part p : d.parts) {
             int n = p.text.length();
             if (n > 0 && p.text.charAt(n-1) == '\n') p.text.setLength(n-1);
@@ -54,29 +50,29 @@ final class Document {
         return d;
     }
 
-    private void tabs(JSONArray tabs, String prefix, boolean images) throws JSONException {
+    private void tabs(JSONArray tabs, String prefix) throws JSONException {
         for (int i = 0; tabs != null && i < tabs.length(); i++) {
             JSONObject tab = tabs.getJSONObject(i), data = tab.getJSONObject("documentTab");
             String name = prefix + name(tab,"title","Tab " + (i+1));
             // An omitted tab ID targets the first tab. Never guess for other tabs.
             String id = prefix.isEmpty() && i == 0 ? tab.optString("tabId",null) : tab.getString("tabId");
-            read(data.getJSONObject("body"), name, id, null, images ? data : null);
+            read(data.getJSONObject("body"), name, id, null);
             for (String type : new String[]{"headers","footers","footnotes"}) {
                 JSONObject segments = data.optJSONObject(type);
                 if (segments == null) continue;
                 Iterator<String> keys = segments.keys();
                 for (int n = 1; keys.hasNext(); n++) {
                     String key = keys.next();
-                    read(segments.getJSONObject(key), name + " · " + type.substring(0,type.length()-1) + " " + n, id, key, images ? data : null);
+                    read(segments.getJSONObject(key), name + " · " + type.substring(0,type.length()-1) + " " + n, id, key);
                 }
             }
-            tabs(tab.optJSONArray("childTabs"), name + " / ", images);
+            tabs(tab.optJSONArray("childTabs"), name + " / ");
         }
     }
 
     // Keep contiguous text editable. Tables and objects occupy structural indices
     // that must never be included in a text deletion.
-    private void read(JSONObject body, String label, String tab, String segment, JSONObject images) throws JSONException {
+    private void read(JSONObject body, String label, String tab, String segment) throws JSONException {
         JSONArray content = body.optJSONArray("content");
         Part part = null;
         int sequence = 0;
@@ -91,24 +87,15 @@ final class Document {
                 for (int r = 0; r < rows.length(); r++) {
                     JSONArray cells = rows.getJSONObject(r).getJSONArray("tableCells");
                     for (int c = 0; c < cells.length(); c++)
-                        read(cells.getJSONObject(c), tableName + " · " + (r+1) + "," + (c+1), tab, segment, images);
+                        read(cells.getJSONObject(c), tableName + " · " + (r+1) + "," + (c+1), tab, segment);
                 }
                 continue;
-            }
-            if (images != null) {
-                JSONArray ids = paragraph.optJSONArray("positionedObjectIds");
-                for (int j=0; ids != null && j<ids.length(); j++) {
-                    if (picture(images,"positioned",ids.optString(j),label,tab,segment,block.optInt("startIndex")))
-                        part = null;
-                }
             }
             JSONArray elements = paragraph.getJSONArray("elements");
             for (int e = 0; e < elements.length(); e++) {
                 JSONObject element = elements.getJSONObject(e), run = element.optJSONObject("textRun");
                 int index = element.optInt("startIndex", 0);
                 if (run == null) {
-                    JSONObject inline = images == null ? null : element.optJSONObject("inlineObjectElement");
-                    if (inline != null) picture(images,"inline",inline.optString("inlineObjectId"),label,tab,segment,index);
                     part = null;
                     continue;
                 }
@@ -125,23 +112,6 @@ final class Document {
             }
         }
     }
-
-    private boolean picture(JSONObject data, String kind, String id, String label, String tab, String segment, int index) {
-        JSONObject object = data.optJSONObject(kind+"Objects");
-        if (object != null) object = object.optJSONObject(id);
-        if (object != null) object = object.optJSONObject(kind+"ObjectProperties");
-        if (object != null) object = object.optJSONObject("embeddedObject");
-        if (object == null) return false;
-        JSONObject image = object.optJSONObject("imageProperties");
-        if (image == null || image.isNull("contentUri")) return false;
-        String caption = name(object,"description",name(object,"title",""));
-        Part part = new Part(label+" · Image "+(++pictures)+(caption.isEmpty() ? "" : " · "+caption),tab,segment,index);
-        part.image = image.optString("contentUri");
-        parts.add(part);
-        return true;
-    }
-
-    int pictures;
 
     // Earlier edits move later cells and text in the same segment for future saves.
     void committed() {
@@ -161,7 +131,6 @@ final class Document {
     static final class Part {
         final String label, tab, segment;
         int base;
-        String image;
         final StringBuilder text = new StringBuilder();
         final List<int[]> styles = new ArrayList<>();
         final List<Edit> edits = new ArrayList<>();

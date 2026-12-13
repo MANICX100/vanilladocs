@@ -2,6 +2,7 @@ package io.github.manicx100.vanilladocs;
 
 import android.app.*;
 import android.content.*;
+import android.content.res.Configuration;
 import android.graphics.*;
 import android.graphics.drawable.*;
 import android.graphics.pdf.PdfRenderer;
@@ -20,7 +21,9 @@ import org.json.*;
 
 public final class MainActivity extends Activity {
     private SharedPreferences settings;
-    private boolean dark, images;
+    private static final int DARK = 1, SYSTEM = 2;
+    private int mode;
+    private boolean dark;
     private int INK=0xff173b34, MUTED=0xff536760, GREEN=0xff116456, MINT=0xffdfefe7,
         PAPER=0xfffaf8f1, SURFACE=Color.WHITE, GOLD=0xfff8e7b3;
     static final int FULL=-1, AUTO=-2;
@@ -36,8 +39,7 @@ public final class MainActivity extends Activity {
             // Charge for text, spans and section metadata, with a minimum of 1/4 of the budget.
             int bytes = 0;
             for (Document.Part part : entry.value.parts)
-                bytes += 256 + part.text.capacity()*2 + part.styles.size()*48
-                    + (part.image == null ? 0 : (part.image.length()+part.label.length())*2);
+                bytes += 256 + part.text.capacity()*2 + part.styles.size()*48;
             return Math.max(256 * 1024,bytes);
         }
     };
@@ -56,11 +58,6 @@ public final class MainActivity extends Activity {
     private TextView status;
     private EditText title;
     private Editor editor;
-    private Pictures pictures;
-    private FrameLayout picture;
-    private LinearLayout formatting;
-    private Document.Part displayed;
-    private Button share;
     private Spinner sections;
     private FindBar find;
     private Button layout;
@@ -69,8 +66,8 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle saved) {
         settings = getSharedPreferences("display",MODE_PRIVATE);
-        dark = settings.getBoolean("dark",false);
-        images = settings.getBoolean("images",false);
+        mode = settings.getInt("theme",settings.getBoolean("dark",false) ? DARK : SYSTEM);
+        dark = useDarkTheme(getResources().getConfiguration());
         if (dark) {
             setTheme(R.style.Oled);
             INK = Color.WHITE;
@@ -99,6 +96,17 @@ public final class MainActivity extends Activity {
         if (saved != null || (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0 || !receive(getIntent())) home();
     }
 
+    private boolean useDarkTheme(Configuration config) {
+        return mode == DARK || (mode == SYSTEM &&
+            (config.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES);
+    }
+
+    @Override public void onConfigurationChanged(Configuration config) {
+        super.onConfigurationChanged(config);
+        // The editor owns unsaved buffers. Defer recreation until home() while a document is open.
+        if (doc == null && !busy && dark != useDarkTheme(config)) recreate();
+    }
+
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         receive(intent);
@@ -114,7 +122,6 @@ public final class MainActivity extends Activity {
         if (opening != null) opening.cancel(true);
         bodies.evictAll();
         lists.shutdownNow();
-        if (pictures != null) pictures.close();
         if (find != null) find.close();
         if (progress != null) progress.dismiss();
         if (preview != null) preview.dismiss();
@@ -160,6 +167,10 @@ public final class MainActivity extends Activity {
     }
 
     private void home() {
+        if (mode == SYSTEM && dark != useDarkTheme(getResources().getConfiguration())) {
+            recreate();
+            return;
+        }
         doc = null;
         dirty = false;
 
@@ -556,18 +567,23 @@ public final class MainActivity extends Activity {
     }
 
     private void settings() {
-        boolean[] choices = {dark,images};
-        new AlertDialog.Builder(this).setTitle("Settings")
-            .setMultiChoiceItems(new String[]{"Dark theme (OLED)","Show images"},choices,
-                (dialog,i,on) -> choices[i] = on)
+        LinearLayout panel = column();
+        panel.setPadding(dp(20),dp(12),dp(20),0);
+        panel.addView(text("Theme",15,MUTED));
+        Spinner theme = new Spinner(this,Spinner.MODE_DROPDOWN);
+        theme.setContentDescription("Theme");
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,
+            new String[]{"Light Mode","Dark Mode","System Default"});
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        theme.setAdapter(adapter);
+        theme.setSelection(mode);
+        panel.addView(theme,FULL,dp(48));
+        new AlertDialog.Builder(this).setTitle("Settings").setView(panel)
             .setNegativeButton("Cancel",null)
             .setPositiveButton("Apply",(dialog,which) -> {
-                settings.edit().putBoolean("dark",choices[0]).putBoolean("images",choices[1]).apply();
-                if (images != choices[1]) {
-                    images = choices[1];
-                    bodies.evictAll();
-                }
-                if (dark != choices[0]) recreate();
+                mode = theme.getSelectedItemPosition();
+                settings.edit().remove("dark").remove("images").putInt("theme",mode).apply();
+                if (dark != useDarkTheme(getResources().getConfiguration())) recreate();
             }).show();
     }
 
@@ -615,7 +631,7 @@ public final class MainActivity extends Activity {
         screen.addView(loading,FULL,AUTO);
         opening = io.submit(() -> {
             try {
-                Document loaded = cloud.open(id,name,images);
+                Document loaded = cloud.open(id,name);
                 runOnUiThread(() -> {
                     if (request != generation || isFinishing()) return;
                     opening = null;
@@ -674,8 +690,7 @@ public final class MainActivity extends Activity {
         editor = null;
         boolean writable = doc.id == null || !doc.revision.isEmpty();
         status = text(demo ? "Preview · unsaved" : writable ? "Google Drive" : "View only",13,MUTED);
-        share = button("Share",MINT,this::share);
-        LinearLayout bar = line(button("‹  Back",PAPER,this::back),status,share);
+        LinearLayout bar = line(button("‹  Back",PAPER,this::back),status,button("Share",MINT,this::share));
         layout = button("Layout",PAPER,this::layout);
         layout.setEnabled(!demo);
         layout.setVisibility(doc.id == null ? View.GONE : View.VISIBLE);
@@ -715,6 +730,7 @@ public final class MainActivity extends Activity {
             editor.setTextIsSelectable(true);
         }
         box(editor,dark ? PAPER : SURFACE,16);
+        editor.show(doc.parts.get(0));
         if (doc.parts.size()>1) {
             sections = new Spinner(this);
             ArrayAdapter<Document.Part> adapter = new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,doc.parts);
@@ -726,21 +742,16 @@ public final class MainActivity extends Activity {
                 public void onNothingSelected(AdapterView<?> p) {}
                 public void onItemSelected(AdapterView<?> p, View v,int i,long id) {
 
-                    if (editor == current && find == null) showSection(loaded.parts.get(i));
+                    if (find == null) current.show(loaded.parts.get(i));
                 }
             });
             screen.addView(sections,FULL,dp(48));
         }
         gap(screen,8);
         screen.addView(editor,weight());
-        if (doc.pictures > 0) {
-            picture = new FrameLayout(this);
-            screen.addView(picture,weight());
-        }
         gap(screen,8);
         if (writable) {
             LinearLayout tools = line();
-            formatting = tools;
             for (int i=0; i<4; i++) {
                 final int kind = i;
                 Button b = button("",PAPER,() -> editor.toggle(kind));
@@ -762,50 +773,6 @@ public final class MainActivity extends Activity {
             tools.addView(save,AUTO,dp(48));
             screen.addView(tools);
         } else screen.addView(button("Open in browser",MINT,this::web));
-        showSection(doc.parts.get(0));
-    }
-
-    private void showSection(Document.Part part) {
-        if (displayed == part) return;
-        displayed = part;
-        if (picture != null) {
-            if (pictures != null) pictures.cancel();
-            picture.removeAllViews();
-            boolean text = part.image == null;
-            picture.setVisibility(text ? View.GONE : View.VISIBLE);
-            editor.setVisibility(text ? View.VISIBLE : View.GONE);
-            share.setVisibility(text ? View.VISIBLE : View.GONE);
-            if (formatting != null) {
-                for (int i=0; i<Document.FORMATS.length; i++)
-                    formatting.getChildAt(i).setVisibility(text ? View.VISIBLE : View.INVISIBLE);
-            }
-            if (!text) {
-                ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(root.getWindowToken(),0);
-                TextView message = text("Loading image…",16,MUTED);
-                message.setGravity(Gravity.CENTER);
-                picture.addView(message,FULL,FULL);
-                if (pictures == null) pictures = new Pictures();
-                pictures.load(() -> {
-                    try {
-                        Bitmap bitmap = cloud.image(getCacheDir(),part.image);
-                        if (Thread.currentThread().isInterrupted()) return;
-                        runOnUiThread(() -> {
-                            if (picture == null || message.getParent() != picture || isDestroyed()) return;
-                            ImageView view = new ImageView(this);
-                            view.setContentDescription(part.label);
-                            view.setImageBitmap(bitmap);
-                            picture.removeAllViews();
-                            picture.addView(view,FULL,FULL);
-                        });
-                    } catch (IOException error) {
-                        if (!Thread.currentThread().isInterrupted())
-                            runOnUiThread(() -> message.setText("Image unavailable. Try Layout."));
-                    }
-                });
-                return;
-            }
-        }
-        editor.show(part);
     }
 
     @Override public boolean onKeyShortcut(int keyCode, KeyEvent event) {
@@ -905,7 +872,7 @@ public final class MainActivity extends Activity {
             counter.setText(matches.number()+" / "+matches.count());
             editor.getText().removeSpan(highlight);
             if (sections != null) sections.setSelection(matches.section());
-            showSection(doc.parts.get(matches.section()));
+            editor.show(doc.parts.get(matches.section()));
             editor.getText().setSpan(highlight,matches.start(),matches.end(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             editor.setSelection(matches.start());
             editor.post(() -> {
@@ -1065,11 +1032,6 @@ public final class MainActivity extends Activity {
 
     private void reset() {
         stopRefresh();
-        if (pictures != null) pictures.cancel();
-        picture = null;
-        formatting = null;
-        displayed = null;
-        share = null;
         list = null;
         adapter = null;
         empty = listLabel = null;

@@ -7,28 +7,6 @@ import java.io.IOException;
 import java.util.*;
 
 public class DocumentTest {
-    @Test public void optionalPicturesPreserveTextOffsets() throws Exception {
-        JSONObject json = new JSONObject("""
-            {"documentId":"id","body":{"content":[{"paragraph":{"positionedObjectIds":["p"],"elements":[
-              {"startIndex":1,"textRun":{"content":"Hi"}},
-              {"startIndex":3,"inlineObjectElement":{"inlineObjectId":"i"}},
-              {"startIndex":4,"textRun":{"content":"Bye"}}]}}]},
-              "inlineObjects":{"i":{"inlineObjectProperties":{"embeddedObject":{"description":"Logo",
-                "imageProperties":{"contentUri":"https://example.org/i"}}}}},
-              "positionedObjects":{"p":{"positionedObjectProperties":{"embeddedObject":{
-                "imageProperties":{"contentUri":"https://example.org/p"}}}}}}
-            """);
-        assertEquals(2,Document.parse(json,"Test").parts.size());
-        Document doc = Document.parse(json,"Test",true);
-        assertEquals(4,doc.parts.size());
-        assertEquals("https://example.org/p",doc.parts.get(0).image);
-        assertTrue(doc.parts.get(2).label.endsWith("Logo"));
-        doc.parts.get(1).change(0,0,"!");
-        doc.committed();
-        assertEquals(5,doc.parts.get(3).base);
-        assertEquals(0,doc.batch().getJSONArray("requests").length());
-    }
-
     private static Document fixture() throws Exception {
         return Document.parse(new JSONObject("""
             {"documentId":"id","title":"Title","revisionId":"r1","tabs":[

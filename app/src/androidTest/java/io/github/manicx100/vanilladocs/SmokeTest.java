@@ -21,9 +21,10 @@ public final class SmokeTest extends Instrumentation {
     private final String sample = "Reading list\nFirst item 🙂";
 
     private boolean dark;
+    private int mode;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
-        dark = args != null && "true".equals(args.getString("dark"));
+        mode = args == null || !args.containsKey("dark") ? 2 : "true".equals(args.getString("dark")) ? 1 : 0;
         start();
     }
 
@@ -45,15 +46,7 @@ public final class SmokeTest extends Instrumentation {
             if (!"doc".equals(id)) throw new AssertionError("Wrong document");
             trashed++;
         }
-        @Override Document open(String id, String name, boolean images) throws Exception {
-            if (images) return Document.parse(new JSONObject("""
-                {"documentId":"doc","revisionId":"v2","tabs":[{"tabId":"t","documentTab":{
-                  "inlineObjects":{"i":{"inlineObjectProperties":{"embeddedObject":{
-                    "imageProperties":{"contentUri":"https://example.org/i"}}}}},
-                  "body":{"content":[{"paragraph":{"elements":[
-                    {"startIndex":1,"inlineObjectElement":{"inlineObjectId":"i"}},
-                    {"startIndex":2,"textRun":{"content":"Text"}}]}}]}}}]}
-                """),name,true);
+        @Override Document open(String id, String name) throws Exception {
             opens++;
             Thread.sleep(250);
             return Document.parse(new JSONObject("""
@@ -63,13 +56,6 @@ public final class SmokeTest extends Instrumentation {
                 {"tabId":"t.1","documentTab":{"body":{"content":[
                 {"paragraph":{"elements":[{"startIndex":1,"textRun":{"content":"Another ITEM!\\n"}}]}}]}}}]}
                 """),name);
-        }
-        @Override android.graphics.Bitmap image(java.io.File cache,String uri) throws java.io.IOException {
-            if (!uri.equals("https://example.org/i")) throw new AssertionError("Wrong image");
-            java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
-            android.graphics.Bitmap sample = android.graphics.Bitmap.createBitmap(4096,32,android.graphics.Bitmap.Config.ARGB_8888);
-            sample.compress(android.graphics.Bitmap.CompressFormat.PNG,100,bytes);
-            return Pictures.decode(cache,new java.io.ByteArrayInputStream(bytes.toByteArray()));
         }
         @Override void save(Document d, String title) throws Exception {
             Cloud.save(d,title,(url,method,params) -> {
@@ -249,65 +235,32 @@ public final class SmokeTest extends Instrumentation {
         });
     }
 
-    private void toggleImages() {
-        action(() -> control("Account"));
-        action(() -> {
-            for (View root : android.view.inspector.WindowInspector.getGlobalWindowViews()) {
-                Button settings = root.findViewById(android.R.id.button3);
-                if (settings != null && settings.performClick()) return;
-            }
-            throw new AssertionError("Missing settings");
-        });
-        action(() -> {
-            for (View root : android.view.inspector.WindowInspector.getGlobalWindowViews()) {
-                Button apply = root.findViewById(android.R.id.button1);
-                if (apply == null) continue;
-                java.util.ArrayList<View> views = new java.util.ArrayList<>();
-                root.findViewsWithText(views,"Show images",View.FIND_VIEWS_WITH_TEXT);
-                View row = views.get(0);
-                ((ListView)row.getParent()).performItemClick(row,1,1);
-                apply.performClick();
-                return;
-            }
-            throw new AssertionError("Missing image setting");
-        });
+    private View dialogButton(int which) {
+        for (View root : android.view.inspector.WindowInspector.getGlobalWindowViews()) {
+            View button = root.findViewById(which);
+            if (button != null && button.isShown()) return button;
+        }
+        throw new AssertionError("Missing dialog button");
     }
 
-    private void checkImages() throws Exception {
-        if ((boolean)field("images")) throw new AssertionError("Images enabled by default");
-        java.io.File cache = activity.getCacheDir();
-        int before = new java.io.File("/proc/self/fd").list().length;
-        for (int i=0;i<20;i++) {
-            try {
-                Pictures.decode(cache,new java.io.ByteArrayInputStream(new byte[]{1,2,3}));
-                throw new AssertionError("Invalid image accepted");
-            } catch (java.io.IOException expected) { }
-        }
-        if (cache.list((dir,name) -> name.startsWith("image-")).length != 0)
-            throw new AssertionError("Image left in cache");
-        android.util.Log.i("VDimages","Failed decodes fd "+before+" to "+new java.io.File("/proc/self/fd").list().length);
-        toggleImages();
-        action(() -> library().performItemClick(library().getChildAt(0),0,0));
-        AtomicReference<View> child = new AtomicReference<>();
-        for (int n=0;n<100;n++) {
-            runOnMainSync(() -> child.set(((FrameLayout)field("picture")).getChildAt(0)));
-            if (child.get() instanceof ImageView) break;
-            SystemClock.sleep(20);
-        }
+    private void checkTheme() {
+        action(() -> control("Account"));
+        action(() -> dialogButton(android.R.id.button3).performClick());
         action(() -> {
-            ImageView image = (ImageView)((FrameLayout)field("picture")).getChildAt(0);
-            if (((android.graphics.drawable.BitmapDrawable)image.getDrawable()).getBitmap().getWidth()!=2048)
-                throw new AssertionError("Wrong image size");
-            control("Find in document");
+            View apply = dialogButton(android.R.id.button1);
+            java.util.ArrayList<View> views = new java.util.ArrayList<>();
+            apply.getRootView().findViewsWithText(views,"Theme",View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+            Spinner spinner = (Spinner)views.get(0);
+            String[] labels = {"Light Mode","Dark Mode","System Default"};
+            if (spinner.getSelectedItemPosition()!=mode || spinner.getCount()!=labels.length)
+                throw new AssertionError("Unexpected theme selection");
+            for (int i=0;i<labels.length;i++)
+                if (!labels[i].equals(spinner.getItemAtPosition(i))) throw new AssertionError("Wrong theme label");
+            spinner.setSelection(dark ? 1 : 0);
+            apply.performClick();
         });
-        search("Text","1 / 1");
-        action(() -> {
-            checkHit("Text",0);
-            control("Close find");
-            if (!((Editor)field("editor")).isShown() || (boolean)field("dirty")) throw new AssertionError("Image navigation");
-            tap("Back");
-        });
-        toggleImages();
+        if (getTargetContext().getSharedPreferences("display",0).getInt("theme",-1)!=(dark ? 1 : 0))
+            throw new AssertionError("Theme did not persist");
     }
 
     private void chooseTrash(boolean confirm) {
@@ -315,20 +268,18 @@ public final class SmokeTest extends Instrumentation {
             ViewGroup row = (ViewGroup)library().getChildAt(0);
             row.getChildAt(1).performClick();
         });
-        action(() -> {
-            int which = confirm ? android.R.id.button1 : android.R.id.button2;
-            for (View root : android.view.inspector.WindowInspector.getGlobalWindowViews()) {
-                View button = root.findViewById(which);
-                if (button != null && button.performClick()) return;
-            }
-            throw new AssertionError("Missing confirmation");
-        });
+        action(() -> dialogButton(confirm ? android.R.id.button1 : android.R.id.button2).performClick());
     }
 
     @Override public void onStart() {
         Bundle report = new Bundle();
         try {
-            getTargetContext().getSharedPreferences("display",0).edit().clear().putBoolean("dark",dark).apply();
+            SharedPreferences.Editor display = getTargetContext().getSharedPreferences("display",0).edit().clear();
+            if (mode != 2) display.putInt("theme",mode);
+            display.apply();
+            int ui = getTargetContext().getResources().getConfiguration().uiMode;
+            dark = mode == 1 || (mode == 2 && (ui & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                == android.content.res.Configuration.UI_MODE_NIGHT_YES);
             activity = (MainActivity)startActivitySync(new Intent(getTargetContext(),MainActivity.class)
                 .setAction(Intent.ACTION_MAIN).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             Field cloud = MainActivity.class.getDeclaredField("cloud");
@@ -340,7 +291,7 @@ public final class SmokeTest extends Instrumentation {
             checkCache(fake);
 
             checkOpens(fake);
-            checkImages();
+            checkTheme();
             action(() -> callActivityOnNewIntent(activity,new Intent(Intent.ACTION_PROCESS_TEXT)
                 .putExtra(Intent.EXTRA_PROCESS_TEXT,sample).setType("text/plain")));
             if (saves!=1) throw new AssertionError("Automatic save");
