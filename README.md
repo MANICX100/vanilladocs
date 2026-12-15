@@ -10,7 +10,7 @@
 
 Vanilla Docs is an independent Android client for Google Docs by **Dan Kendall**, released under the [MIT licence](LICENSE). Built with Android platform views, Android Keystore and HTTPS. No Google Play Services, microG, bundled Google SDK, analytics or advertising. Google hosts the documents and handles account sign-in.
 
-**Early preview.** [Download the signed APK](https://github.com/MANICX100/vanilladocs/releases/download/v0.1.7/Vanilla-Docs-0.1.7.apk) and open it on Android 6 or newer. Allow installation from your download app if asked. Try the editor on the welcome screen to explore without signing in. Cloud operations require a browser, internet access, a Google account and [your own OAuth configuration](#sign-in). No shared OAuth client is bundled. An in-place upgrade preserves your existing sign-in.
+**Early preview.** [Download the signed APK](https://github.com/MANICX100/vanilladocs/releases/download/v0.1.8/Vanilla-Docs-0.1.8.apk) and open it on Android 6 or newer. Allow installation from your download app if asked. Try the editor on the welcome screen to explore without signing in. Cloud operations require a browser, internet access, a Google account and [your own OAuth configuration](#sign-in). No shared OAuth client is bundled. An in-place upgrade preserves your existing sign-in.
 
 <img src="docs/welcome.png" alt="Vanilla Docs welcome screen" width="240"> <img src="docs/editor.png" alt="Editor with a title, document body and four formatting buttons" width="240"> <img src="docs/find.png" alt="Find with a highlighted result and navigation arrows" width="240">
 
@@ -32,7 +32,7 @@ Choose one of these two setups.
 
 Google [restricts custom URI schemes](https://developers.google.com/identity/protocols/oauth2/native-app). Use this path only if your console offers the [advanced opt-in](https://developers.googleblog.com/en/improving-user-safety-in-oauth-flows-through-new-oauth-custom-uri-scheme-restrictions/) and accepts the redirect. Otherwise use the web client below.
 
-1. Create an Android OAuth client for package `io.github.manicx100.vanilladocs`. For the signed v0.1.7 APK the certificate SHA-1 is `29:84:EF:5E:27:9E:48:ED:32:B3:D2:5D:0D:3C:42:17:CE:9A:15:42`. If you sign your own build, use its certificate. Google may limit registration of the same package and certificate pair across projects.
+1. Create an Android OAuth client for package `io.github.manicx100.vanilladocs`. For the signed v0.1.8 APK the certificate SHA-1 is `29:84:EF:5E:27:9E:48:ED:32:B3:D2:5D:0D:3C:42:17:CE:9A:15:42`. If you sign your own build, use its certificate. Google may limit registration of the same package and certificate pair across projects.
 2. Enable the custom URI scheme in advanced settings. The return URI is `io.github.manicx100.vanilladocs:/oauth2redirect`.
 3. Tap **Set up sign-in**, paste the Android client ID ending in `.apps.googleusercontent.com`, and continue in your browser. Choose Vanilla Docs to handle the return link.
 

@@ -1,0 +1,1 @@
+Removed Gradle dependency metadata from the signed APK for F-Droid compatibility.
