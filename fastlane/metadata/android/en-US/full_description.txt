@@ -1,0 +1,7 @@
+Vanilla Docs lets you create, search and edit Google documents without Google Play Services. Select text in another app and choose Save to Vanilla Docs to turn it into a new document.
+
+Format text, find matches across document tabs and preview the page layout as a PDF. You can try the editor without signing in.
+
+To work with Google documents, you need an internet connection, a Google account and your own OAuth configuration. Sign-in requests full Google Drive access. See the setup instructions in the project README before connecting.
+
+Vanilla Docs is an independent app by Dan Kendall, released under the MIT licence.
