@@ -1,0 +1,1 @@
+Tap the arrows beside the document title to jump to the top or bottom, even across tabs and in view-only documents.

@@ -57,6 +57,7 @@ public final class MainActivity extends Activity {
 
     private TextView status;
     private EditText title;
+    private LinearLayout titleRow;
     private Editor editor;
     private Spinner sections;
     private FindBar find;
@@ -716,10 +717,15 @@ public final class MainActivity extends Activity {
             screen.addView(button("Open in browser",MINT,this::web));
             return;
         }
-        ImageButton search = icon(R.drawable.find,"Find in document",this::startFind);
-        LinearLayout titleRow = line(title);
-        titleRow.addView(search,dp(48),dp(48));
-        titleRow.setMinimumHeight(dp(48));
+        if (titleRow == null) {
+            titleRow = line();
+            titleRow.addView(icon(R.drawable.top,"Go to top of document",() -> jump(false)),dp(48),dp(48));
+            ImageButton bottom = icon(R.drawable.top,"Go to bottom of document",() -> jump(true));
+            bottom.setRotation(180);
+            titleRow.addView(bottom,dp(48),dp(48));
+            titleRow.addView(icon(R.drawable.find,"Find in document",this::startFind),dp(48),dp(48));
+        }
+        titleRow.addView(title,0,new LinearLayout.LayoutParams(0,AUTO,1));
         screen.addView(titleRow,FULL,AUTO);
         editor = new Editor(this,this::changed);
         editor.setTextSize(18);
@@ -775,6 +781,18 @@ public final class MainActivity extends Activity {
         } else screen.addView(button("Open in browser",MINT,this::web));
     }
 
+    private void showSection(int index) {
+        if (sections != null) sections.setSelection(index);
+        editor.show(doc.parts.get(index));
+    }
+
+    private void jump(boolean bottom) {
+        showSection(bottom ? doc.parts.size()-1 : 0);
+        int offset = bottom ? editor.length() : 0;
+        editor.setSelection(offset);
+        editor.bringPointIntoView(offset);
+    }
+
     @Override public boolean onKeyShortcut(int keyCode, KeyEvent event) {
         if (keyCode == KeyEvent.KEYCODE_F && event.isCtrlPressed() && editor != null) {
             startFind();
@@ -800,7 +818,7 @@ public final class MainActivity extends Activity {
         final Button previous = control("↑","Previous match",() -> move(-1));
         final Button next = control("↓","Next match",() -> move(1));
         final LinearLayout row = line(input);
-        final View toolbar = screen.getChildAt(0), titleRow = screen.getChildAt(1);
+        final View toolbar = screen.getChildAt(0);
         final View bottom = screen.getChildAt(screen.getChildCount()-1);
         final BackgroundColorSpan highlight = new BackgroundColorSpan(dark ? 0xff805900 : 0xffffd064);
         final String[] snapshot = editor.snapshot(doc);
@@ -871,8 +889,7 @@ public final class MainActivity extends Activity {
             matches.move(step);
             counter.setText(matches.number()+" / "+matches.count());
             editor.getText().removeSpan(highlight);
-            if (sections != null) sections.setSelection(matches.section());
-            editor.show(doc.parts.get(matches.section()));
+            showSection(matches.section());
             editor.getText().setSpan(highlight,matches.start(),matches.end(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             editor.setSelection(matches.start());
             editor.post(() -> {
@@ -1036,6 +1053,11 @@ public final class MainActivity extends Activity {
         adapter = null;
         empty = listLabel = null;
         if (find != null) find.close();
+        // Reuse the buttons without retaining the previous document's views.
+        if (titleRow != null && titleRow.getParent() != null) {
+            screen.removeView(titleRow);
+            titleRow.removeViewAt(0);
+        }
         if (screen != null)
             ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(root.getWindowToken(),0);
         root.removeAllViews();

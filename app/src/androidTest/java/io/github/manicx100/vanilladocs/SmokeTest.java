@@ -18,6 +18,7 @@ public final class SmokeTest extends Instrumentation {
     private MainActivity activity;
     private volatile int saves;
     private volatile int trashed;
+    private static final String LONG_TEXT = android.text.TextUtils.join("\n",java.util.Collections.nCopies(200,"Line")) + " 🙂";
     private final String sample = "Reading list\nFirst item 🙂";
 
     private boolean dark;
@@ -49,13 +50,19 @@ public final class SmokeTest extends Instrumentation {
         @Override Document open(String id, String name) throws Exception {
             opens++;
             Thread.sleep(250);
-            return Document.parse(new JSONObject("""
+            Document document = Document.parse(new JSONObject("""
                 {"revisionId":"v2","documentId":"doc","tabs":[
                 {"tabId":"t.0","documentTab":{"body":{"content":[
                 {"paragraph":{"elements":[{"startIndex":1,"textRun":{"content":"First item\\n"}}]}}]}}},
                 {"tabId":"t.1","documentTab":{"body":{"content":[
                 {"paragraph":{"elements":[{"startIndex":1,"textRun":{"content":"Another ITEM!\\n"}}]}}]}}}]}
                 """),name);
+            if (id.equals("other")) {
+                document.id = id;
+                document.revision = "";
+                document.parts.get(1).text.append(LONG_TEXT);
+            }
+            return document;
         }
         @Override void save(Document d, String title) throws Exception {
             Cloud.save(d,title,(url,method,params) -> {
@@ -235,6 +242,36 @@ public final class SmokeTest extends Instrumentation {
         });
     }
 
+    private void jump(boolean bottom, int section, String expected) {
+        action(() -> control(bottom ? "Go to bottom of document" : "Go to top of document"));
+        action(() -> {
+            Editor editor = (Editor)field("editor");
+            Spinner sections = (Spinner)field("sections");
+            int offset = bottom ? expected.length() : 0;
+            if (sections != null && sections.getSelectedItemPosition()!=section ||
+                !expected.contentEquals(editor.getText()) || editor.getSelectionStart()!=offset ||
+                editor.getSelectionEnd()!=offset) throw new AssertionError("Wrong section or cursor");
+            if (editor.canScrollVertically(bottom ? 1 : -1))
+                throw new AssertionError("Document edge still off screen");
+        });
+    }
+
+    private void checkJumps() {
+        action(() -> control("New document"));
+        jump(true,0,"");
+        action(() -> ((Editor)field("editor")).append(LONG_TEXT));
+        jump(false,0,LONG_TEXT);
+        jump(true,0,LONG_TEXT);
+        jump(false,0,LONG_TEXT);
+        action(() -> tap("Back"));
+        action(() -> dialogButton(android.R.id.button1).performClick());
+        action(() -> library().performItemClick(library().getChildAt(1),1,0));
+        jump(true,1,"Another ITEM!"+LONG_TEXT);
+        jump(false,0,"First item");
+        if ((boolean)field("dirty")) throw new AssertionError("Navigation modified a view-only document");
+        action(() -> tap("Back"));
+    }
+
     private View dialogButton(int which) {
         for (View root : android.view.inspector.WindowInspector.getGlobalWindowViews()) {
             View button = root.findViewById(which);
@@ -291,6 +328,7 @@ public final class SmokeTest extends Instrumentation {
             checkCache(fake);
 
             checkOpens(fake);
+            checkJumps();
             checkTheme();
             action(() -> callActivityOnNewIntent(activity,new Intent(Intent.ACTION_PROCESS_TEXT)
                 .putExtra(Intent.EXTRA_PROCESS_TEXT,sample).setType("text/plain")));
@@ -309,8 +347,10 @@ public final class SmokeTest extends Instrumentation {
                     throw new AssertionError("Edited document still cached");
                 editor.setSelection(0,5);
                 editor.toggle(0);
-                control("Find in document");
             });
+            jump(true,1,"Another ITEM!");
+            jump(false,0,"First item!");
+            action(() -> control("Find in document"));
             search("missing","No matches");
             search("item!","1 / 2");
             action(() -> {
